@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/deeproot/cpni-strip/internal/config"
 	"github.com/deeproot/cpni-strip/internal/crypto"
+	"github.com/deeproot/cpni-strip/internal/dissect/ipfrag"
+	"github.com/deeproot/cpni-strip/internal/dissect/sip"
 	"github.com/deeproot/cpni-strip/internal/exitcode"
 	"github.com/deeproot/cpni-strip/internal/metrics"
 	"github.com/deeproot/cpni-strip/internal/pipeline"
@@ -149,6 +152,7 @@ func ExecuteContext(ctx context.Context, args []string, ver VersionInfo, stdout,
 	}
 
 	var profile *config.Profile
+	var preserveSubnets []string
 	if opts.ConfigPath != "" {
 		cfg, err := config.Load(opts.ConfigPath)
 		if err != nil {
@@ -172,6 +176,13 @@ func ExecuteContext(ctx context.Context, args []string, ver VersionInfo, stdout,
 		}
 		if cfg.Crypto.IPAnonymization.Enabled {
 			opts.AnonIPs = true
+		}
+		preserveSubnets = cfg.Crypto.IPAnonymization.PreserveSubnets
+		if cfg.Crypto.MACAnonymization.Enabled {
+			opts.AnonMACs = true
+		}
+		if cfg.Crypto.MACAnonymization.PreserveOUI {
+			opts.PreserveOUI = true
 		}
 	}
 
@@ -211,7 +222,7 @@ func ExecuteContext(ctx context.Context, args []string, ver VersionInfo, stdout,
 		if salt != nil {
 			key = salt.Bytes
 		}
-		pan = crypto.NewCryptoPAn(key, nil)
+		pan = crypto.NewCryptoPAn(key, preserveSubnets)
 	}
 
 	partial := ""
@@ -327,6 +338,14 @@ func classifyErr(err error) int {
 	}
 	msg := err.Error()
 	switch {
+	case errors.Is(err, sip.ErrBudgetExceeded) ||
+		errors.Is(err, ipfrag.ErrBudgetExceeded) ||
+		errors.Is(err, pipeline.ErrResourceLimit) ||
+		strings.Contains(msg, "budget exceeded") ||
+		strings.Contains(msg, "resource limit"):
+		return exitcode.ResourceLimit
+	case strings.Contains(msg, "compliance") || strings.Contains(msg, "bad checksum"):
+		return exitcode.ComplianceViolation
 	case strings.Contains(msg, "magic"), strings.Contains(msg, "malformed"), strings.Contains(msg, "unrecognized capture"):
 		return exitcode.MalformedCapture
 	case strings.Contains(msg, "config"), strings.Contains(msg, "profile"), strings.Contains(msg, "schema"), strings.Contains(msg, "unsupported config version"):

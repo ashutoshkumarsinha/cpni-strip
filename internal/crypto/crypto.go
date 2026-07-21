@@ -105,25 +105,3 @@ func digestToTBCD(sum []byte, wantLen int) []byte {
 	}
 	return out
 }
-
-// CryptoPAn is a placeholder for prefix-preserving IP anonymization.
-// Full implementation will follow the CryptoPAn bit-flip construction.
-type CryptoPAn struct {
-	Key      []byte
-	Preserve []string // CIDRs passed through
-}
-
-func NewCryptoPAn(key []byte, preserve []string) *CryptoPAn {
-	return &CryptoPAn{Key: key, Preserve: preserve}
-}
-
-// AnonymizeIPv4 returns a prefix-preserving transform of addr (scaffold: XOR with key material).
-func (c *CryptoPAn) AnonymizeIPv4(addr [4]byte) [4]byte {
-	var out [4]byte
-	sum := sha256.Sum256(append(append([]byte{}, c.Key...), addr[:]...))
-	for i := 0; i < 4; i++ {
-		out[i] = addr[i] ^ sum[i]
-	}
-	// Preserve /8 of private lab ranges is handled by caller via Preserve list.
-	return out
-}

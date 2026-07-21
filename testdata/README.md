@@ -12,10 +12,11 @@
 | `diameter_s6a_ulr_ula.pcap` | S6a Subscription-Data / MSISDN — Phase 2 |
 | `diameter_with_auth_vectors.pcap` | CK/IK auth vectors — Phase 2 |
 | `pcapng_with_secrets.pcapng` | DSB block for drop tests — Phase 3 |
+| `rtp_g711.pcap` | INVITE SDP + RTP payload — Phase 4 |
+| `ipv4_fragments.pcap` | Fragment budget stress — Phase 4 |
 
-Regenerate: `go test ./internal/dissect/sip/ -run TestWritePhase1Fixtures`, `go test ./internal/dissect/diameter/ -run TestWritePhase2Fixtures`, and `go test ./internal/pcapio/ -run TestPCAPNG_DSBDropped` (writes secrets fixture).
+Regenerate: `go test ./internal/dissect/sip/ -run TestWritePhase1Fixtures`, `go test ./internal/dissect/diameter/ -run TestWritePhase2Fixtures`, `go test ./internal/pcapio/ -run TestPCAPNG_DSBDropped`, and `go test ./internal/pipeline/ -run 'TestStripMedia|TestFragmentBudget'`.
 
 ## Planned
 
-- `isup_iam.pcap`, `rtp_g711.pcap`, `radius_access.pcap`, `gtp_create_session.pcap`
-- `ipv4_fragments.pcap`
+- `isup_iam.pcap`, `radius_access.pcap`, `gtp_create_session.pcap`

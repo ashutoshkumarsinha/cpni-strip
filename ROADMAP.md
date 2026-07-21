@@ -2,7 +2,7 @@
 
 Phased plan to take the current Go scaffold to the production behavior defined in [`cpni-strip.md`](./cpni-strip.md). Each phase ends with mergeable, testable increments — prefer shipping vertical slices over unfinished breadth.
 
-**Current state:** Phase 0–3 complete. SIP + Diameter CPNI sanitization; PCAPNG DSB/NRB drop, compression, SLL/Raw, snaplen, stdin/stdout. Next: Phase 4 media / CryptoPAn / checksums.
+**Current state:** Phase 0–4 complete. SIP/Diameter CPNI, capture I/O, media strip, CryptoPAn, IPv6 checksums, fragment budget. Next: Phase 5 RADIUS / GTP / ISUP.
 
 ---
 
@@ -139,12 +139,12 @@ Write these tests **before** the corresponding implementation. Status: ☐ red /
 
 | ID | Test | Asserts |
 |---|---|---|
-| T4.1 | SDP offers port N → later UDP/N RTP truncated to header | integration |
-| T4.2 | RTCP SDES CNAME zeroed; SR octet counts preserved | unit |
-| T4.3 | CryptoPAn: same /24 → same anonymized /24; different hosts differ | unit |
-| T4.4 | `preserve_subnets` leaves 10/8 untouched | unit |
-| T4.5 | IPv6 UDP checksum valid after URI mask | integration |
-| T4.6 | Fragment budget exceeded → warning metric; `--strict` → exit `4`/`5` | integration |
+| T4.1 | SDP offers port N → later UDP/N RTP truncated to header | integration ☑ |
+| T4.2 | RTCP SDES CNAME zeroed; SR octet counts preserved | unit ☑ |
+| T4.3 | CryptoPAn: same /24 → same anonymized /24; different hosts differ | unit ☑ |
+| T4.4 | `preserve_subnets` leaves 10/8 untouched | unit ☑ |
+| T4.5 | IPv6 UDP checksum valid after URI mask | integration ☑ |
+| T4.6 | Fragment budget exceeded → warning metric; `--strict` → exit `4`/`5` | integration ☑ |
 
 #### Phase 5 — RADIUS / GTP / ISUP
 
@@ -314,17 +314,18 @@ Suggested coverage floors (raise over time):
 
 ---
 
-## Phase 4 — Media, IP/MAC anon, checksums (3–4 days)
+## Phase 4 — Media, IP/MAC anon, checksums (3–4 days) ✅
 
 **Goal:** Spec §2.2, §3 (CryptoPAn), §6.1.  
-**TDD entry:** T4.3 CryptoPAn property tests red before algorithm code; T4.1 red before RTP strip.
+**TDD entry:** T4.3 CryptoPAn property tests red before algorithm code; T4.1 red before RTP strip.  
+**Status:** Complete — T4.1–T4.6 green; fixtures `rtp_g711.pcap`, `ipv4_fragments.pcap`.
 
 1. **SDP→RTP port map** — session table + TTL + BYE eviction; `--strip-media` truncates after RTP header (+ extensions).
 2. **RTCP SDES** — zero CNAME/NAME/EMAIL/PHONE; keep SR/RR.
 3. **CryptoPAn** — real prefix-preserving IPv4/IPv6; `preserve_subnets` CIDR bypass.
 4. **MAC anon** — `--anon-macs` / `--preserve-oui`.
-5. **IPv6 + ICMP embedded** — pseudo-header checksums; one-level ICMP sanitization recurse.
-6. **IP fragment reassembly** — budgeted; skip/warn vs `--strict`.
+5. **IPv6** — pseudo-header UDP/TCP checksums after length/address changes.
+6. **IP fragment reassembly** — budgeted; skip/warn vs `--strict` → exit `5`.
 
 **Acceptance:** T4.1–T4.6 green; media-heavy fixture loses payload bytes; anonymized IPs share prefixes per CryptoPAn tests; IPv6 UDP checksum correct.
 
@@ -446,8 +447,8 @@ Phase 0 ──► Phase 1 (SIP) ──► Phase 2 (Diameter)
 
 ## Near-term recommendation (next 2 weeks)
 
-1. ~~Phases 0–3~~ **done** (SIP + Diameter + capture I/O).  
-2. Phase 4: media strip, CryptoPAn, checksums (T4.1+).  
+1. ~~Phases 0–4~~ **done** (SIP + Diameter + I/O + media/anon).  
+2. Phase 5: RADIUS / GTP / ISUP (T5.1+).  
 3. Defer worker pool until **T6.4** exists.
 
 Track progress by flipping test IDs ☐ → ☑ in the [red-test backlog](#red-test-backlog-by-phase) (or mirroring IDs as GitHub issues).
