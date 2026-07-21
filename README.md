@@ -2,11 +2,12 @@
 
 High-throughput CLI that sanitizes Customer Proprietary Network Information (CPNI) from PCAP/PCAPNG captures while preserving protocol structure for Wireshark and telecom analyzers.
 
-Full production specification: [`cpni-strip.md`](./cpni-strip.md).
+Full production specification: [`cpni-strip.md`](./cpni-strip.md).  
+Implementation roadmap: [`ROADMAP.md`](./ROADMAP.md) (includes a test-driven development plan).
 
 ## Status
 
-Scaffold / early implementation. Pipeline packages, CLI flags, and config schema are wired; SIP and Diameter dissectors are stubbed with interfaces ready for fill-in.
+Scaffold / early implementation (Roadmap Phase 0 inbound). Pipeline packages, CLI flags, and config schema are wired; SIP and Diameter dissectors support initial in-place mask with fixtures still to land.
 
 ## Build
 
