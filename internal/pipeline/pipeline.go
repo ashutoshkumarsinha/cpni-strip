@@ -12,16 +12,9 @@ import (
 	"github.com/deeproot/cpni-strip/internal/checksum"
 	"github.com/deeproot/cpni-strip/internal/config"
 	"github.com/deeproot/cpni-strip/internal/crypto"
-	"github.com/deeproot/cpni-strip/internal/dissect"
 	"github.com/deeproot/cpni-strip/internal/dissect/diameter"
-	"github.com/deeproot/cpni-strip/internal/dissect/gtp"
 	"github.com/deeproot/cpni-strip/internal/dissect/ipfrag"
-	"github.com/deeproot/cpni-strip/internal/dissect/isup"
 	"github.com/deeproot/cpni-strip/internal/dissect/layers"
-	"github.com/deeproot/cpni-strip/internal/dissect/media"
-	"github.com/deeproot/cpni-strip/internal/dissect/radius"
-	"github.com/deeproot/cpni-strip/internal/dissect/rtcp"
-	"github.com/deeproot/cpni-strip/internal/dissect/rtp"
 	"github.com/deeproot/cpni-strip/internal/dissect/sip"
 	"github.com/deeproot/cpni-strip/internal/metrics"
 	"github.com/deeproot/cpni-strip/internal/pcapio"
@@ -102,53 +95,12 @@ func Run(opts Options, collector *metrics.Collector) (format pcapio.Format, err 
 	if threads <= 0 {
 		threads = runtime.NumCPU()
 	}
-	_ = threads
-
-	eng := &transform.Engine{
-		Mode:     opts.Mode,
-		MaskChar: 'X',
-	}
-	var sipProf *config.SIPProfile
-	var diamProf *config.DiameterProfile
-	var radProf *config.RADIUSProfile
-	var gtpProf *config.GTPProfile
-	var isupProf *config.ISUPProfile
-	if opts.Profile != nil && opts.Profile.Protocols.SIP != nil {
-		sipProf = opts.Profile.Protocols.SIP
-		if sipProf.MaskChar != "" {
-			eng.MaskChar = sipProf.MaskChar[0]
-		}
-		eng.PreserveDomain = sipProf.PreserveDomain
-	}
-	if opts.Profile != nil && opts.Profile.Protocols.Diameter != nil {
-		diamProf = opts.Profile.Protocols.Diameter
-		if diamProf.MaskChar != "" && eng.MaskChar == 'X' {
-			eng.MaskChar = diamProf.MaskChar[0]
-		}
-	}
-	if opts.Profile != nil {
-		radProf = opts.Profile.Protocols.RADIUS
-		gtpProf = opts.Profile.Protocols.GTP
-		isupProf = opts.Profile.Protocols.ISUP
-		eng.NormalizeE164 = opts.Profile.NormalizeE164
-	}
-	if opts.Salt != nil {
-		eng.Hasher = &crypto.HMACHasher{Salt: opts.Salt.Bytes}
+	window := opts.Engine.ReorderWindowPackets
+	if window <= 0 {
+		window = 2 * threads * 1024
 	}
 
-	dctx := dissect.NewContext(opts.Profile)
-	action := transform.Action(opts.Mode)
-	sipReasm := sip.NewReassembler(opts.Engine.MaxReassemblyBytes)
-	fragReasm := ipfrag.New(opts.Engine.MaxReassemblyBytes)
-	portMap := media.NewTable(opts.Engine.SessionTTLSecs)
-	wantMedia := opts.StripMedia
-	if opts.Profile != nil && opts.Profile.Protocols.RTP != nil &&
-		opts.Profile.Protocols.RTP.Action == "strip_payload" {
-		wantMedia = true
-	}
-
-	var total, transformed, skipped uint64
-	var written uint64
+	s := newRunState(opts, collector, reader, writer)
 
 	defer func() {
 		if err != nil && opts.PartialPath != "" && writer != nil {
@@ -156,340 +108,13 @@ func Run(opts Options, collector *metrics.Collector) (format pcapio.Format, err 
 		}
 	}()
 
-	for {
-		if ctx.Err() != nil {
-			err = ErrInterrupted
-			return format, err
-		}
-
-		pkt, readErr := reader.Next()
-		if errors.Is(readErr, io.EOF) {
-			break
-		}
-		if readErr != nil {
-			if opts.Strict {
-				err = fmt.Errorf("read packet: %w", readErr)
-				return format, err
-			}
-			skipped++
-			collector.Warn("read_errors", 1)
-			continue
-		}
-		total++
-
-		// IPv4 fragment reassembly (budgeted).
-		skipWrite, herr := handleFragment(pkt, fragReasm, collector, opts.Strict)
-		if herr != nil {
-			err = herr
-			return format, err
-		}
-		if skipWrite {
-			continue
-		}
-
-		frame, ok := layers.Parse(pkt.Data, pkt.LinkType)
-		touched := false
-
-		if ok && frame.Payload > 0 && frame.Payload < len(pkt.Data) {
-			payload := pkt.Data[frame.Payload:]
-			switch frame.L4Proto {
-			case layers.ProtoUDP:
-				if sip.LooksLike(payload) {
-					portMap.LearnFromSIP(payload)
-					nmsg, stats, serr := sip.SanitizeMessage(payload, sip.SanitizeOptions{
-						Profile:           sipProf,
-						Action:            action,
-						MaskChar:          eng.MaskChar,
-						Hasher:            eng.Hasher,
-						AllowLengthChange: true,
-						PreserveCallID:    sipProf == nil || sipProf.PreserveCallID,
-						ScanBodies:        sipProf == nil || sipProf.ScanBodies,
-						NormalizeE164:     eng.NormalizeE164,
-					})
-					if serr != nil {
-						if opts.Strict {
-							err = serr
-							return format, err
-						}
-						skipped++
-						collector.Warn("sip_sanitize_errors", 1)
-					} else if stats.URIsObfuscated+stats.DisplayMasked+stats.AuthUserMasked+stats.SDPLinesTouched > 0 || stats.ContentLenRewrote {
-						if err := replaceUDPPayload(pkt, frame, nmsg, opts.PreserveWireLen); err != nil {
-							if opts.Strict {
-								return format, err
-							}
-							skipped++
-						} else {
-							touched = true
-							recordSIPStats(collector, stats)
-							logVerboseEvents(opts, pkt.Seq, stats.Events)
-							frame, _ = layers.Parse(pkt.Data, pkt.LinkType)
-						}
-					}
-				} else if radius.IsPort(frame.SrcPort) || radius.IsPort(frame.DstPort) {
-					stats, serr := radius.SanitizeMessage(payload, radius.SanitizeOptions{
-						Profile: radProf, Action: action, MaskChar: eng.MaskChar, Hasher: eng.Hasher,
-					})
-					if serr != nil {
-						if opts.Strict {
-							err = serr
-							return format, err
-						}
-						skipped++
-						collector.Warn("radius_sanitize_errors", 1)
-					} else if stats.AttrsMasked > 0 {
-						touched = true
-						collector.Add("radius_attrs_masked", uint64(stats.AttrsMasked))
-						recomputeChecksums(pkt.Data, frame)
-					}
-				} else if gtp.IsPort(frame.SrcPort) || gtp.IsPort(frame.DstPort) {
-					teidBefore := gtpHeaderTEID(payload)
-					stats, serr := gtp.SanitizeMessage(payload, gtp.SanitizeOptions{
-						Profile: gtpProf, Action: action, MaskChar: eng.MaskChar, Hasher: eng.Hasher,
-					})
-					if serr != nil {
-						if opts.Strict {
-							err = serr
-							return format, err
-						}
-						skipped++
-						collector.Warn("gtp_sanitize_errors", 1)
-					} else if stats.IEsMasked > 0 {
-						touched = true
-						collector.Add("gtp_ies_masked", uint64(stats.IEsMasked))
-						if teidBefore == gtpHeaderTEID(payload) {
-							collector.Add("gtp_teid_preserved", 1)
-						}
-						recomputeChecksums(pkt.Data, frame)
-					}
-				} else if radius.LooksLike(payload) {
-					stats, serr := radius.SanitizeMessage(payload, radius.SanitizeOptions{
-						Profile: radProf, Action: action, MaskChar: eng.MaskChar, Hasher: eng.Hasher,
-					})
-					if serr != nil {
-						if opts.Strict {
-							err = serr
-							return format, err
-						}
-						skipped++
-						collector.Warn("radius_sanitize_errors", 1)
-					} else if stats.AttrsMasked > 0 {
-						touched = true
-						collector.Add("radius_attrs_masked", uint64(stats.AttrsMasked))
-						recomputeChecksums(pkt.Data, frame)
-					}
-				} else if isup.LooksLike(payload) {
-					stats, serr := isup.SanitizeMessage(payload, isup.SanitizeOptions{
-						Profile: isupProf, Action: action, MaskChar: eng.MaskChar, Hasher: eng.Hasher,
-					})
-					if serr != nil {
-						if opts.Strict {
-							err = serr
-							return format, err
-						}
-						skipped++
-						collector.Warn("isup_sanitize_errors", 1)
-					} else if stats.ParamsMasked > 0 {
-						touched = true
-						collector.Add("isup_params_masked", uint64(stats.ParamsMasked))
-						recomputeChecksums(pkt.Data, frame)
-					}
-				} else if wantMedia {
-					if kind, mok := portMap.Lookup(frame.SrcPort, frame.DstPort); mok {
-						switch kind {
-						case media.KindRTP:
-							if trunc, n, rok := rtp.TruncatePayload(payload); rok && n > 0 {
-								if rerr := replaceUDPPayload(pkt, frame, trunc, opts.PreserveWireLen); rerr == nil {
-									collector.Add("rtp_payload_bytes_stripped", uint64(n))
-									touched = true
-									frame, _ = layers.Parse(pkt.Data, pkt.LinkType)
-								}
-							}
-						case media.KindRTCP:
-							if n := rtcp.Sanitize(payload); n > 0 {
-								collector.Add("rtcp_sdes_bytes_zeroed", uint64(n))
-								touched = true
-								recomputeChecksums(pkt.Data, frame)
-							}
-						}
-					}
-				}
-			case layers.ProtoSCTP:
-				isupPayload := payload
-				isupOff := 0
-				if m3ua, off, ok := isup.ExtractFromM3UA(payload); ok {
-					isupPayload = m3ua
-					isupOff = off
-				}
-				if isup.LooksLike(isupPayload) {
-					stats, serr := isup.SanitizeMessage(isupPayload, isup.SanitizeOptions{
-						Profile: isupProf, Action: action, MaskChar: eng.MaskChar, Hasher: eng.Hasher,
-					})
-					if serr != nil {
-						if opts.Strict {
-							err = serr
-							return format, err
-						}
-						skipped++
-						collector.Warn("isup_sanitize_errors", 1)
-					} else if stats.ParamsMasked > 0 {
-						if isupOff > 0 {
-							copy(payload[isupOff:isupOff+len(isupPayload)], isupPayload)
-						}
-						touched = true
-						collector.Add("isup_params_masked", uint64(stats.ParamsMasked))
-						recomputeChecksums(pkt.Data, frame)
-					}
-				}
-			case layers.ProtoTCP:
-				if isSIPPort(frame) || sip.LooksLike(payload) {
-					key := sip.FlowKey{
-						SrcIP:   string(frame.SrcIP),
-						DstIP:   string(frame.DstIP),
-						SrcPort: frame.SrcPort,
-						DstPort: frame.DstPort,
-					}
-					msgs, over := sipReasm.Feed(key, payload)
-					if over {
-						collector.Warn("reassembly_budget_exceeded", 1)
-						if opts.Strict {
-							err = ErrResourceLimit
-							return format, err
-						}
-					}
-					if sip.LooksLike(payload) && completeSIPMessage(payload) {
-						portMap.LearnFromSIP(payload)
-						nmsg, stats, serr := sip.SanitizeMessage(payload, sip.SanitizeOptions{
-							Profile:           sipProf,
-							Action:            action,
-							MaskChar:          eng.MaskChar,
-							Hasher:            eng.Hasher,
-							AllowLengthChange: false,
-							PreserveCallID:    sipProf == nil || sipProf.PreserveCallID,
-							ScanBodies:        true,
-							NormalizeE164:     eng.NormalizeE164,
-						})
-						if serr == nil && len(nmsg) == len(payload) {
-							copy(payload, nmsg)
-							if stats.URIsObfuscated+stats.DisplayMasked+stats.AuthUserMasked+stats.SDPLinesTouched > 0 {
-								touched = true
-								recordSIPStats(collector, stats)
-								logVerboseEvents(opts, pkt.Seq, stats.Events)
-								recomputeChecksums(pkt.Data, frame)
-							}
-						}
-					}
-					_ = msgs
-				}
-				if isDiameterPort(frame) || diameter.LooksLike(payload) {
-					if diameter.LooksLike(payload) {
-						msgLen := int(payload[1])<<16 | int(payload[2])<<8 | int(payload[3])
-						if msgLen > 0 && msgLen <= len(payload) {
-							nmsg, stats, serr := diameter.SanitizeMessage(pkt.Data, frame.Payload, diameter.SanitizeOptions{
-								Profile:  diamProf,
-								Action:   action,
-								MaskChar: eng.MaskChar,
-								Hasher:   eng.Hasher,
-							})
-							if serr != nil {
-								if opts.Strict {
-									err = serr
-									return format, err
-								}
-								skipped++
-								collector.Warn("diameter_sanitize_errors", 1)
-							} else if stats.AVPsMasked+stats.AVPsStripped+stats.AuthVectorsZeroed > 0 || stats.LengthRewrote {
-								if stats.LengthRewrote && len(nmsg) != len(pkt.Data) {
-									if rerr := replaceTCPPayload(pkt, frame, nmsg[frame.Payload:], opts.PreserveWireLen); rerr != nil {
-										if opts.Strict {
-											return format, rerr
-										}
-										skipped++
-									} else {
-										touched = true
-										recordDiamStats(collector, stats)
-										frame, _ = layers.Parse(pkt.Data, pkt.LinkType)
-										recomputeChecksums(pkt.Data, frame)
-									}
-								} else {
-									copy(pkt.Data, nmsg[:len(pkt.Data)])
-									touched = true
-									recordDiamStats(collector, stats)
-									recomputeChecksums(pkt.Data, frame)
-								}
-							}
-						}
-					}
-				}
-			}
-		}
-
-		// Remaining non-SIP/non-Diameter field transforms (future protocols).
-		res := dctx.Analyze(pkt.Seq, pkt.Data, pkt.LinkType)
-		if len(res.Fields) > 0 {
-			var fields []transform.FieldRef
-			for _, f := range res.Fields {
-				if f.Layer == "sip" || f.Layer == "diameter" {
-					continue
-				}
-				fields = append(fields, f)
-			}
-			if len(fields) > 0 {
-				tres, applyErr := eng.Apply(pkt.Data, fields, action)
-				if applyErr != nil {
-					if opts.Strict {
-						err = applyErr
-						return format, err
-					}
-					skipped++
-					collector.Warn("transform_errors", 1)
-				} else if tres.Transformed {
-					touched = true
-					for k, n := range tres.Kinds {
-						collector.Add(k, uint64(n))
-					}
-					if res.Diam {
-						collector.Add("diameter_messages_parsed", 1)
-					}
-					recomputeChecksums(pkt.Data, res.Frame)
-				}
-			}
-		}
-
-		if opts.AnonIPs && opts.CryptoPAn != nil && ok {
-			if n := anonIPs(pkt.Data, frame, opts.CryptoPAn, collector); n > 0 {
-				touched = true
-			}
-		}
-
-		if opts.AnonMACs && ok {
-			if n := anonMACs(pkt.Data, pkt.LinkType, opts.PreserveOUI, collector); n > 0 {
-				touched = true
-			}
-		}
-
-		if touched {
-			transformed++
-		}
-
-		if opts.Snaplen > 0 && int(pkt.CapLen) > opts.Snaplen {
-			pkt.Data = pkt.Data[:opts.Snaplen]
-			pkt.CapLen = uint32(opts.Snaplen)
-			if !opts.PreserveWireLen {
-				pkt.WireLen = pkt.CapLen
-			}
-		}
-
-		if !opts.DryRun && writer != nil {
-			if werr := writer.Write(pkt); werr != nil {
-				err = fmt.Errorf("write packet: %w", werr)
-				return format, err
-			}
-		}
-
-		if opts.AfterPacket != nil {
-			opts.AfterPacket(pkt.Seq)
-		}
+	if threads <= 1 {
+		err = s.runSequential(ctx)
+	} else {
+		err = s.runParallel(ctx, threads, window)
+	}
+	if err != nil {
+		return format, err
 	}
 
 	if ctx.Err() != nil {
@@ -497,6 +122,7 @@ func Run(opts Options, collector *metrics.Collector) (format pcapio.Format, err 
 		return format, err
 	}
 
+	var written uint64
 	if writer != nil {
 		written = writer.BytesWritten()
 		if cerr := writer.Close(); cerr != nil {
@@ -515,7 +141,7 @@ func Run(opts Options, collector *metrics.Collector) (format pcapio.Format, err 
 		}
 	}
 
-	collector.SetPackets(total, transformed, skipped)
+	collector.SetPackets(s.total, s.transformed, s.skipped)
 	collector.SetBytes(reader.BytesRead(), written)
 	if sr, ok := reader.(pcapio.StatsReader); ok {
 		st := sr.CaptureStats()
@@ -524,6 +150,59 @@ func Run(opts Options, collector *metrics.Collector) (format pcapio.Format, err 
 		collector.Add("pcapng_comments_redacted", st.CommentsRedacted)
 	}
 	return format, nil
+}
+
+func (s *runState) runSequential(ctx context.Context) error {
+	for {
+		if ctx.Err() != nil {
+			return ErrInterrupted
+		}
+
+		pkt, readErr := s.reader.Next()
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+		if readErr != nil {
+			if s.opts.Strict {
+				return fmt.Errorf("read packet: %w", readErr)
+			}
+			s.skipped++
+			s.collector.Warn("read_errors", 1)
+			continue
+		}
+		s.total++
+
+		skipWrite, herr := handleFragment(pkt, s.fragReasm, s.collector, s.opts.Strict)
+		if herr != nil {
+			return herr
+		}
+		if skipWrite {
+			continue
+		}
+
+		if lerr := s.learnSessions(pkt); lerr != nil {
+			return lerr
+		}
+		touched, terr := s.transformPacket(pkt)
+		if terr != nil {
+			return terr
+		}
+		if touched {
+			s.transformed++
+		}
+
+		s.applySnaplen(pkt)
+
+		if !s.opts.DryRun && s.writer != nil {
+			if werr := s.writer.Write(pkt); werr != nil {
+				return fmt.Errorf("write packet: %w", werr)
+			}
+		}
+		if s.opts.AfterPacket != nil {
+			s.opts.AfterPacket(pkt.Seq)
+		}
+	}
+	return nil
 }
 
 func recordSIPStats(c *metrics.Collector, stats sip.SanitizeStats) {

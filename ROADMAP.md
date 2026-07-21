@@ -2,7 +2,7 @@
 
 Phased plan to take the current Go scaffold to the production behavior defined in [`cpni-strip.md`](./cpni-strip.md). Each phase ends with mergeable, testable increments — prefer shipping vertical slices over unfinished breadth.
 
-**Current state:** Phase 0–6 complete. Full CPNI protocol set + strip/hash polish, E.164 normalize, verbose-safe logs, determinism/idempotency. Next: Phase 7 parallel pipeline.
+**Current state:** Phase 0–7 complete. Parallel pipeline with ordered egress + A/B determinism. Next: Phase 8 ops / UX.
 
 ---
 
@@ -168,9 +168,9 @@ Write these tests **before** the corresponding implementation. Status: ☐ red /
 
 | ID | Test | Asserts |
 |---|---|---|
-| T7.1 | `-t 8` output SHA-256 == `-t 1` for every fixture in corpus | integration |
-| T7.2 | Reorder window full → no deadlock (timeout test) | integration |
-| T7.3 | Benchmark gate documented (fail soft until v1.0) | bench |
+| T7.1 | `-t 8` output SHA-256 == `-t 1` for every fixture in corpus | integration ☑ |
+| T7.2 | Reorder window full → no deadlock (timeout test) | integration ☑ |
+| T7.3 | Benchmark gate documented (fail soft until v1.0) | bench ☑ |
 
 #### Phase 8–9 — Ops / fuzz
 
@@ -364,21 +364,21 @@ Suggested coverage floors (raise over time):
 
 ---
 
-## Phase 7 — Parallel pipeline (3–5 days)
+## Phase 7 — Parallel pipeline (3–5 days) ✅
 
 **Goal:** Spec §1.1–1.2 performance without breaking determinism.  
-**TDD entry:** T7.1 must exist and fail (or skip-with-issue) until A/B matches; no perf merge without it.
+**TDD entry:** T7.1 must exist and fail (or skip-with-issue) until A/B matches; no perf merge without it.  
+**Status:** Complete — T7.1–T7.3 green; see [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md).
 
 ```text
 Reader → ring buffer → N workers (dissect+transform) → reorder by seq → Writer
 ```
 
-1. Lock-free or channel-based ring with backpressure (`reorder_window_packets`).
-2. Per-worker scratch arenas; session tables sharded or single-owner for SIP TCP/SDP maps.
-3. Golden A/B: parallel vs `-t 1` identical bytes.
-4. Microbench / `testdata` throughput vs §8 targets (document delta; optimize hot paths).
+1. Channel-based jobs with in-flight backpressure (`reorder_window_packets`).
+2. Reader owns session learning (SDP ports, fragments, SIP TCP feed); workers transform.
+3. Golden A/B: `-t 8` vs `-t 1` identical SHA-256 (T7.1).
+4. Microbench + hyperfine recipe documented; §8 targets fail-soft until v1.0.
 
-**Do not start** until Phases 1–2 + T6.4 are green.  
 **Acceptance:** T7.1–T7.3 green.
 
 ---
@@ -447,8 +447,8 @@ Phase 0 ──► Phase 1 (SIP) ──► Phase 2 (Diameter)
 
 ## Near-term recommendation (next 2 weeks)
 
-1. ~~Phases 0–6~~ **done**.  
-2. Phase 7: parallel pipeline (requires **T6.4** ✅).  
-3. Then Phase 8–9 ops / fuzz / release.
+1. ~~Phases 0–7~~ **done**.  
+2. Phase 8: JSON metrics / config strictness / docs (T8.1+).  
+3. Phase 9: fuzz + release hardening.
 
 Track progress by flipping test IDs ☐ → ☑ in the [red-test backlog](#red-test-backlog-by-phase) (or mirroring IDs as GitHub issues).

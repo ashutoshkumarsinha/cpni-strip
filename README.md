@@ -7,7 +7,7 @@ Implementation roadmap: [`ROADMAP.md`](./ROADMAP.md) (includes a test-driven dev
 
 ## Status
 
-Phase 0–6 complete. Protocol sanitizers, strip/hash with E.164 normalize, verbose-safe logging, and determinism/idempotency checks are in place. Next: Phase 7 parallel pipeline (see [`ROADMAP.md`](./ROADMAP.md)).
+Phase 0–7 complete. Parallel workers with ordered egress match single-thread output (T7.1). Next: Phase 8 ops / UX (see [`ROADMAP.md`](./ROADMAP.md)).
 
 ## Build
 

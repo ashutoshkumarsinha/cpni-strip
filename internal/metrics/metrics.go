@@ -3,6 +3,7 @@ package metrics
 import (
 	"encoding/json"
 	"io"
+	"sync"
 	"time"
 )
 
@@ -37,8 +38,9 @@ type Counters struct {
 	Warnings           map[string]uint64 `json:"warnings"`
 }
 
-// Collector accumulates counters during a run (safe for single writer).
+// Collector accumulates counters during a run (safe for concurrent writers).
 type Collector struct {
+	mu    sync.Mutex
 	start time.Time
 	c     Counters
 }
@@ -54,25 +56,35 @@ func NewCollector() *Collector {
 }
 
 func (c *Collector) Add(key string, n uint64) {
+	c.mu.Lock()
 	c.c.Sanitization[key] += n
+	c.mu.Unlock()
 }
 
 func (c *Collector) Warn(key string, n uint64) {
+	c.mu.Lock()
 	c.c.Warnings[key] += n
+	c.mu.Unlock()
 }
 
 func (c *Collector) SetPackets(total, transformed, skipped uint64) {
+	c.mu.Lock()
 	c.c.PacketsTotal = total
 	c.c.PacketsTransformed = transformed
 	c.c.PacketsSkipped = skipped
+	c.mu.Unlock()
 }
 
 func (c *Collector) SetBytes(read, written uint64) {
+	c.mu.Lock()
 	c.c.BytesRead = read
 	c.c.BytesWritten = written
+	c.mu.Unlock()
 }
 
 func (c *Collector) Snapshot() Counters {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	out := c.c
 	out.Sanitization = copyMap(c.c.Sanitization)
 	out.Warnings = copyMap(c.c.Warnings)

@@ -4,7 +4,7 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
 LDFLAGS := -X main.version=$(VERSION) -X main.commit=$(COMMIT)
 
-.PHONY: all build test vet fmt tidy run clean
+.PHONY: all build test vet fmt tidy run clean bench
 
 all: build
 
@@ -14,6 +14,9 @@ build:
 
 test:
 	go test ./...
+
+bench:
+	go test ./internal/pipeline/ -bench=BenchmarkPipeline -benchmem -count=1
 
 vet:
 	go vet ./...

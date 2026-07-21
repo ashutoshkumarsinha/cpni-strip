@@ -3,6 +3,7 @@ package media
 import (
 	"bytes"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -15,7 +16,9 @@ const (
 )
 
 // Table maps SDP-offered media ports with TTL eviction.
+// Safe for concurrent Learn (writer) and Lookup (readers).
 type Table struct {
+	mu    sync.RWMutex
 	ttl   time.Duration
 	now   func() time.Time
 	ports map[uint16]entry
@@ -54,7 +57,9 @@ func (t *Table) LearnFromSIP(msg []byte) {
 
 // LearnSDP registers RTP/RTCP ports from SDP m= / a=rtcp: lines.
 func (t *Table) LearnSDP(sdp []byte) {
-	t.sweep()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.sweepLocked()
 	exp := t.now().Add(t.ttl)
 	for _, line := range bytes.Split(sdp, []byte("\n")) {
 		line = bytes.TrimRight(line, "\r")
@@ -68,7 +73,6 @@ func (t *Table) LearnSDP(sdp []byte) {
 				continue
 			}
 			t.ports[port] = entry{kind: KindRTP, expires: exp}
-			// Default RTCP is next odd port (RTP+1) unless overridden by a=rtcp.
 			t.ports[port+1] = entry{kind: KindRTCP, expires: exp}
 			continue
 		}
@@ -83,12 +87,16 @@ func (t *Table) LearnSDP(sdp []byte) {
 
 // Clear drops all bindings (e.g. after BYE).
 func (t *Table) Clear() {
+	t.mu.Lock()
 	t.ports = make(map[uint16]entry)
+	t.mu.Unlock()
 }
 
 // Lookup returns whether sport or dport is a known media port and its kind.
 func (t *Table) Lookup(sport, dport uint16) (kind PortKind, ok bool) {
-	t.sweep()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.sweepLocked()
 	if e, found := t.ports[dport]; found {
 		return e.kind, true
 	}
@@ -98,7 +106,7 @@ func (t *Table) Lookup(sport, dport uint16) (kind PortKind, ok bool) {
 	return 0, false
 }
 
-func (t *Table) sweep() {
+func (t *Table) sweepLocked() {
 	now := t.now()
 	for p, e := range t.ports {
 		if now.After(e.expires) {
@@ -124,7 +132,6 @@ func ExtractSDPBody(msg []byte) []byte {
 }
 
 func parseMLinePort(line []byte) (uint16, bool) {
-	// m=<media> <port>[/<nports>] <proto> ...
 	parts := bytes.Fields(line)
 	if len(parts) < 3 {
 		return 0, false
@@ -141,17 +148,11 @@ func parseMLinePort(line []byte) (uint16, bool) {
 }
 
 func parseARtcpPort(line []byte) (uint16, bool) {
-	// a=rtcp:5005 or a=rtcp:5005 IN IP4 ...
-	rest := line[len("a=rtcp:"):]
-	if len(rest) > 0 && (rest[0] == 'A' || rest[0] == 'a') {
-		// already sliced case-insensitively via caller using original line
-	}
-	// Re-find after '='
 	eq := bytes.IndexByte(line, ':')
 	if eq < 0 || eq+1 >= len(line) {
 		return 0, false
 	}
-	rest = line[eq+1:]
+	rest := line[eq+1:]
 	fields := bytes.Fields(rest)
 	if len(fields) == 0 {
 		return 0, false
