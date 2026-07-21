@@ -1,6 +1,7 @@
 package pcapio
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -78,6 +79,11 @@ func OpenReaderOpts(path string, opts ReaderOptions) (Reader, error) {
 		return nil, err
 	}
 	return openWithMagic(r, closer, owned, opts)
+}
+
+// OpenReaderBytes opens an in-memory capture (used by fuzz harnesses and tests).
+func OpenReaderBytes(data []byte, opts ReaderOptions) (Reader, error) {
+	return openWithMagic(bytes.NewReader(data), io.NopCloser(bytes.NewReader(nil)), false, opts)
 }
 
 // OpenWriter creates an output writer matching the input format.

@@ -3,15 +3,21 @@ package ipfrag
 import (
 	"encoding/binary"
 	"errors"
+	"time"
 )
 
 // ErrBudgetExceeded is returned when fragment buffering exceeds the configured budget.
 var ErrBudgetExceeded = errors.New("ip fragment reassembly budget exceeded")
 
+const defaultMaxFlows = 4096
+
 // Reassembler buffers IPv4 fragments until a full datagram is available.
 type Reassembler struct {
 	maxBytes int64
 	used     int64
+	ttl      time.Duration
+	maxFlows int
+	now      func() time.Time
 	flows    map[fragKey]*fragBuf
 }
 
@@ -26,16 +32,38 @@ type fragBuf struct {
 	total    int               // expected datagram size once last fragment seen
 	haveLast bool
 	bytes    int
+	last     time.Time
 }
 
 // New creates a reassembler. maxBytes <= 0 defaults to 64 MiB.
-func New(maxBytes int64) *Reassembler {
+// ttlSecs <= 0 defaults to 300; incomplete flows older than TTL are evicted.
+func New(maxBytes int64, ttlSecs int) *Reassembler {
 	if maxBytes <= 0 {
 		maxBytes = 64 << 20
 	}
+	if ttlSecs <= 0 {
+		ttlSecs = 300
+	}
 	return &Reassembler{
 		maxBytes: maxBytes,
+		ttl:      time.Duration(ttlSecs) * time.Second,
+		maxFlows: defaultMaxFlows,
+		now:      time.Now,
 		flows:    make(map[fragKey]*fragBuf),
+	}
+}
+
+// SetMaxFlows overrides the incomplete-flow ceiling (≤0 keeps default).
+func (r *Reassembler) SetMaxFlows(n int) {
+	if n > 0 {
+		r.maxFlows = n
+	}
+}
+
+// SetClock overrides the time source (tests).
+func (r *Reassembler) SetClock(fn func() time.Time) {
+	if fn != nil {
+		r.now = fn
 	}
 }
 
@@ -68,6 +96,8 @@ func (r *Reassembler) Feed(linkPrefix []byte, ipPkt []byte) Result {
 		return Result{}
 	}
 
+	r.sweep()
+
 	var key fragKey
 	copy(key.src[:], ipPkt[12:16])
 	copy(key.dst[:], ipPkt[16:20])
@@ -81,10 +111,12 @@ func (r *Reassembler) Feed(linkPrefix []byte, ipPkt []byte) Result {
 		if r.used+need > r.maxBytes {
 			return Result{Unreassembled: true, BudgetExceeded: true}
 		}
-		fb = &fragBuf{parts: make(map[uint16][]byte)}
+		r.evictOldestIfNeeded(1)
+		fb = &fragBuf{parts: make(map[uint16][]byte), last: r.now()}
 		r.flows[key] = fb
 	}
 
+	fb.last = r.now()
 	if _, exists := fb.parts[offset]; !exists {
 		if r.used+need > r.maxBytes {
 			return Result{Unreassembled: true, BudgetExceeded: true}
@@ -142,5 +174,36 @@ func (r *Reassembler) release(key fragKey, fb *fragBuf) {
 	delete(r.flows, key)
 }
 
+func (r *Reassembler) sweep() {
+	now := r.now()
+	for k, fb := range r.flows {
+		if now.Sub(fb.last) > r.ttl {
+			r.release(k, fb)
+		}
+	}
+}
+
+func (r *Reassembler) evictOldestIfNeeded(need int) {
+	for len(r.flows)+need > r.maxFlows {
+		var oldest fragKey
+		var oldestTime time.Time
+		first := true
+		for k, fb := range r.flows {
+			if first || fb.last.Before(oldestTime) {
+				oldest = k
+				oldestTime = fb.last
+				first = false
+			}
+		}
+		if first {
+			return
+		}
+		r.release(oldest, r.flows[oldest])
+	}
+}
+
 // UsedBytes reports current buffered fragment payload bytes.
 func (r *Reassembler) UsedBytes() int64 { return r.used }
+
+// FlowCount reports incomplete fragment assemblies (testing / metrics).
+func (r *Reassembler) FlowCount() int { return len(r.flows) }

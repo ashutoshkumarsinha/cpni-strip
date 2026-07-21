@@ -15,13 +15,16 @@ const (
 	KindRTCP
 )
 
+const defaultMaxPorts = 8192
+
 // Table maps SDP-offered media ports with TTL eviction.
 // Safe for concurrent Learn (writer) and Lookup (readers).
 type Table struct {
-	mu    sync.RWMutex
-	ttl   time.Duration
-	now   func() time.Time
-	ports map[uint16]entry
+	mu       sync.RWMutex
+	ttl      time.Duration
+	maxPorts int
+	now      func() time.Time
+	ports    map[uint16]entry
 }
 
 type entry struct {
@@ -30,14 +33,30 @@ type entry struct {
 }
 
 // NewTable creates a session table. ttlSecs <= 0 defaults to 300.
+// When the port map exceeds the ceiling, oldest-expiring entries are evicted (LRU-by-TTL).
 func NewTable(ttlSecs int) *Table {
 	if ttlSecs <= 0 {
 		ttlSecs = 300
 	}
 	return &Table{
-		ttl:   time.Duration(ttlSecs) * time.Second,
-		now:   time.Now,
-		ports: make(map[uint16]entry),
+		ttl:      time.Duration(ttlSecs) * time.Second,
+		maxPorts: defaultMaxPorts,
+		now:      time.Now,
+		ports:    make(map[uint16]entry),
+	}
+}
+
+// SetMaxPorts overrides the port-map ceiling (≤0 keeps default).
+func (t *Table) SetMaxPorts(n int) {
+	if n > 0 {
+		t.maxPorts = n
+	}
+}
+
+// SetClock overrides the time source (tests).
+func (t *Table) SetClock(fn func() time.Time) {
+	if fn != nil {
+		t.now = fn
 	}
 }
 
@@ -72,16 +91,42 @@ func (t *Table) LearnSDP(sdp []byte) {
 			if !ok || port == 0 {
 				continue
 			}
-			t.ports[port] = entry{kind: KindRTP, expires: exp}
-			t.ports[port+1] = entry{kind: KindRTCP, expires: exp}
+			t.putLocked(port, KindRTP, exp)
+			t.putLocked(port+1, KindRTCP, exp)
 			continue
 		}
 		if bytes.HasPrefix(lower, []byte("a=rtcp:")) {
 			port, ok := parseARtcpPort(line)
 			if ok && port != 0 {
-				t.ports[port] = entry{kind: KindRTCP, expires: exp}
+				t.putLocked(port, KindRTCP, exp)
 			}
 		}
+	}
+}
+
+func (t *Table) putLocked(port uint16, kind PortKind, exp time.Time) {
+	if _, exists := t.ports[port]; !exists {
+		t.evictOldestLocked(1)
+	}
+	t.ports[port] = entry{kind: kind, expires: exp}
+}
+
+func (t *Table) evictOldestLocked(need int) {
+	for len(t.ports)+need > t.maxPorts {
+		var oldestPort uint16
+		var oldestExp time.Time
+		first := true
+		for p, e := range t.ports {
+			if first || e.expires.Before(oldestExp) {
+				oldestPort = p
+				oldestExp = e.expires
+				first = false
+			}
+		}
+		if first {
+			return
+		}
+		delete(t.ports, oldestPort)
 	}
 }
 
@@ -90,6 +135,13 @@ func (t *Table) Clear() {
 	t.mu.Lock()
 	t.ports = make(map[uint16]entry)
 	t.mu.Unlock()
+}
+
+// Len returns the number of active port bindings.
+func (t *Table) Len() int {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return len(t.ports)
 }
 
 // Lookup returns whether sport or dport is a known media port and its kind.

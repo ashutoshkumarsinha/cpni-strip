@@ -2,7 +2,7 @@
 
 Phased plan to take the current Go scaffold to the production behavior defined in [`cpni-strip.md`](./cpni-strip.md). Each phase ends with mergeable, testable increments — prefer shipping vertical slices over unfinished breadth.
 
-**Current state:** Phase 0–8 complete. JSON metrics schema, dry-run parity, config `protocols.*` strictness. Next: Phase 9 hardening / release.
+**Current state:** Phase 0–9 complete. Fuzz harnesses, session/reassembly LRU ceilings, T9.2 security pass. Ready for v0.1.0 tag (see [`docs/RELEASE.md`](./docs/RELEASE.md)).
 
 ---
 
@@ -178,8 +178,8 @@ Write these tests **before** the corresponding implementation. Status: ☐ red /
 |---|---|---|
 | T8.1 | `-j` JSON unmarshals to `metrics.Report`; required keys present | system ☑ |
 | T8.2 | Unknown `protocols.foo` key → exit `2` | config ☑ |
-| T9.1 | Fuzz SIP / Diameter / PCAPNG: no panic for 1h nightly | fuzz |
-| T9.2 | Security: `strings` on verbose stderr finds no salt / raw MSISDN from fixture | system |
+| T9.1 | Fuzz SIP / Diameter / PCAPNG: no panic for 1h nightly | fuzz ☑ |
+| T9.2 | Security: `strings` on verbose stderr finds no salt / raw MSISDN from fixture | system ☑ |
 
 ### Definition of Done (per phase)
 
@@ -400,14 +400,19 @@ Reader → ring buffer → N workers (dissect+transform) → reorder by seq → 
 
 ---
 
-## Phase 9 — Hardening & release (ongoing / 1 week to v0.1)
+## Phase 9 — Hardening & release (ongoing / 1 week to v0.1) ✅
 
-1. Fuzz: SIP text, Diameter AVP trees, PCAPNG blocks (`go test -fuzz`) — **T9.1**.
-2. Property: re-run on sanitized file → zero new sanitization counts — **T6.5**.
-3. Memory ceilings: reassembly / session LRU eviction under load.
-4. Security pass: no salt/CPNI in logs — **T9.2**.
-5. Tag **v0.1.0** when Phases 1–4 + RADIUS/GTP + fuzz smoke are done.
+**Status:** Complete for v0.1 readiness — T9.1 harness + smoke, T9.2 green, memory ceilings in place.  
+See [`docs/FUZZING.md`](./docs/FUZZING.md) and [`docs/RELEASE.md`](./docs/RELEASE.md).
+
+1. Fuzz: SIP text, Diameter AVP trees, PCAPNG blocks (`go test -fuzz`) — **T9.1** ☑  
+2. Property: re-run on sanitized file → zero new sanitization counts — **T6.5** ☑  
+3. Memory ceilings: reassembly / session LRU eviction under load ☑  
+4. Security pass: no salt/CPNI in logs — **T9.2** ☑  
+5. Tag **v0.1.0** when Phases 1–4 + RADIUS/GTP + fuzz smoke are done (manual tag; checklist in RELEASE.md).  
 6. Tag **v1.0.0** when §8 perf ±15% on reference hardware and full fixture corpus passes.
+
+**Acceptance:** T9.1–T9.2 green; fuzz-smoke in CI.
 
 ---
 
@@ -448,7 +453,8 @@ Phase 0 ──► Phase 1 (SIP) ──► Phase 2 (Diameter)
 
 ## Near-term recommendation (next 2 weeks)
 
-1. ~~Phases 0–8~~ **done**.  
-2. Phase 9: fuzz + release hardening (T9.1–T9.2).
+1. ~~Phases 0–9~~ **done** (fuzz smoke + security).  
+2. Tag **v0.1.0** when ready ([`docs/RELEASE.md`](./docs/RELEASE.md)).  
+3. Continue nightly fuzz toward **v1.0.0** perf gates.
 
 Track progress by flipping test IDs ☐ → ☑ in the [red-test backlog](#red-test-backlog-by-phase) (or mirroring IDs as GitHub issues).

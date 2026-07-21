@@ -7,7 +7,7 @@ Implementation roadmap: [`ROADMAP.md`](./ROADMAP.md) (includes a test-driven dev
 
 ## Status
 
-Phase 0–8 complete. JSON audit metrics (`-j`), dry-run parity, and config schema strictness for `protocols.*`. Next: Phase 9 hardening / release (see [`ROADMAP.md`](./ROADMAP.md)).
+Phase 0–9 complete. Fuzz smoke in CI; verbose/JSON audit never logs salt or raw MSISDN (T9.2). Release checklist: [`docs/RELEASE.md`](./docs/RELEASE.md).
 
 ## Build
 
@@ -46,7 +46,7 @@ stdin/stdout streaming:
 tcpdump -i eth0 -w - | cpni-strip -i - -o - -m mask --strip-media > clean.pcap
 ```
 
-More recipes: [`docs/USAGE.md`](./docs/USAGE.md). Benchmarks: [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md).
+More recipes: [`docs/USAGE.md`](./docs/USAGE.md). Benchmarks: [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md). Fuzzing: [`docs/FUZZING.md`](./docs/FUZZING.md).
 
 ## Layout
 

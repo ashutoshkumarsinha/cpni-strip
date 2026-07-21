@@ -8,7 +8,7 @@ import (
 )
 
 func TestReassembleTwoFragments(t *testing.T) {
-	r := ipfrag.New(1 << 20)
+	r := ipfrag.New(1<<20, 300)
 	// Two fragments of UDP-ish payload "HELLOWORLD!!!!" (14 bytes) → 8 + 6
 	full := []byte("HELLOWORLD!!!!")
 	ip1 := buildFrag(true, 0, full[:8])
@@ -29,7 +29,7 @@ func TestReassembleTwoFragments(t *testing.T) {
 }
 
 func TestBudgetExceeded(t *testing.T) {
-	r := ipfrag.New(16) // tiny
+	r := ipfrag.New(16, 300) // tiny
 	ip1 := buildFrag(true, 0, make([]byte, 64))
 	res := r.Feed(nil, ip1)
 	if !res.BudgetExceeded || !res.Unreassembled {

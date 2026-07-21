@@ -92,8 +92,8 @@ func newRunState(opts Options, collector *metrics.Collector, reader pcapio.Reade
 		gtpProf:   gtpProf,
 		isupProf:  isupProf,
 		dctx:      dissect.NewContext(opts.Profile),
-		sipReasm:  sip.NewReassembler(opts.Engine.MaxReassemblyBytes),
-		fragReasm: ipfrag.New(opts.Engine.MaxReassemblyBytes),
+		sipReasm:  sip.NewReassembler(opts.Engine.MaxReassemblyBytes, opts.Engine.SessionTTLSecs),
+		fragReasm: ipfrag.New(opts.Engine.MaxReassemblyBytes, opts.Engine.SessionTTLSecs),
 		portMap:   media.NewTable(opts.Engine.SessionTTLSecs),
 		wantMedia: wantMedia,
 	}

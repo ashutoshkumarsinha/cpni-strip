@@ -263,7 +263,7 @@ func TestTCPReassemblySanitize(t *testing.T) {
 	msg = append(msg, body...)
 
 	mid := len(msg) / 2
-	r := sip.NewReassembler(1 << 20)
+	r := sip.NewReassembler(1<<20, 300)
 	key := sip.FlowKey{SrcIP: "a", DstIP: "b", SrcPort: 5060, DstPort: 5060}
 	msgs, over := r.Feed(key, msg[:mid])
 	if over || len(msgs) != 0 {
