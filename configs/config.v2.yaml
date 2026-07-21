@@ -1,0 +1,91 @@
+version: "2.0"
+engine:
+  threads: 8
+  buffer_size_mb: 128
+  fail_on_malformed: false
+  max_reassembly_bytes: 67108864
+  session_ttl_secs: 300
+  reorder_window_packets: 16384
+
+crypto:
+  pepper_salt_path: "/etc/cpni/vault.salt"
+  radius_secret_path: "/etc/cpni/radius.secret"
+  ip_anonymization:
+    enabled: true
+    preserve_subnets: [ "10.0.0.0/8", "192.168.1.0/24" ]
+  mac_anonymization:
+    enabled: false
+    preserve_oui: true
+
+profiles:
+  - name: "telecom-carrier-compliance"
+    normalize_e164: true
+    protocols:
+      sip:
+        action: "mask"
+        mask_char: "X"
+        preserve_domain: true
+        preserve_call_id: true
+        sanitize_charging: false
+        hash_instance_ids: false
+        scan_bodies: true
+        scan_info_headers: true
+        sanitize_geolocation: true
+        sanitize_via_userinfo: false
+        refold_headers: false
+        target_headers:
+          - From
+          - To
+          - Contact
+          - P-Asserted-Identity
+          - P-Preferred-Identity
+          - P-Called-Party-ID
+          - Remote-Party-ID
+          - History-Info
+          - P-Served-User
+          - Diversion
+          - P-Associated-URI
+          - Authorization
+          - Proxy-Authorization
+          - Identity
+      sdp:
+        action: "strip"
+        strip_keys: true
+        strip_phone_email: true
+      isup:
+        action: "hash"
+        truncate_to_length: 10
+        parameter_codes: [ 0x04, 0x0A, 0x3E, 0xC0 ]
+      diameter:
+        action: "mask"
+        mask_char: "X"
+        allow_length_change: false
+        preserve_nai_realm: true
+        sanitize_location: true
+        sanitize_topology: false
+        strip_auth_vectors: true
+        avps:
+          - User-Name
+          - Subscription-Id
+          - Subscription-Id-Data
+          - Calling-Station-Id
+          - Called-Station-Id
+          - Public-Identity
+          - MSISDN
+          - User-Identity
+          - Wildcarded-Public-Identity
+          - Wildcarded-IMPU
+          - SIP-Auth-Data-Item
+          - Subscription-Data
+          - Terminal-Information
+      radius:
+        action: "strip"
+        attributes: [ 1, 31, 32 ]
+      gtp:
+        action: "mask"
+        preserve_teid: true
+        ie_types: [ "imsi", "msisdn", "imei" ]
+      rtp:
+        action: "strip_payload"
+      rtcp:
+        action: "sanitize_sdes"

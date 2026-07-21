@@ -1,0 +1,30 @@
+# Binaries
+/bin/
+/dist/
+/cpni-strip
+*.exe
+*.test
+*.out
+
+# Go
+vendor/
+coverage.out
+coverage.html
+
+# IDE / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# Secrets / local salts (never commit)
+*.salt
+vault.salt
+radius.secret
+.env
+.env.*
+
+# Partial / scratch captures
+*.pcap.partial
+*.pcapng.partial
+/tmp/
