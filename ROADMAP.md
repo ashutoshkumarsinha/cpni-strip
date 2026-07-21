@@ -2,7 +2,7 @@
 
 Phased plan to take the current Go scaffold to the production behavior defined in [`cpni-strip.md`](./cpni-strip.md). Each phase ends with mergeable, testable increments — prefer shipping vertical slices over unfinished breadth.
 
-**Current state:** Phase 0–7 complete. Parallel pipeline with ordered egress + A/B determinism. Next: Phase 8 ops / UX.
+**Current state:** Phase 0–8 complete. JSON metrics schema, dry-run parity, config `protocols.*` strictness. Next: Phase 9 hardening / release.
 
 ---
 
@@ -176,8 +176,8 @@ Write these tests **before** the corresponding implementation. Status: ☐ red /
 
 | ID | Test | Asserts |
 |---|---|---|
-| T8.1 | `-j` JSON unmarshals to `metrics.Report`; required keys present | system |
-| T8.2 | Unknown `protocols.foo` key → exit `2` | config |
+| T8.1 | `-j` JSON unmarshals to `metrics.Report`; required keys present | system ☑ |
+| T8.2 | Unknown `protocols.foo` key → exit `2` | config ☑ |
 | T9.1 | Fuzz SIP / Diameter / PCAPNG: no panic for 1h nightly | fuzz |
 | T9.2 | Security: `strings` on verbose stderr finds no salt / raw MSISDN from fixture | system |
 
@@ -383,17 +383,18 @@ Reader → ring buffer → N workers (dissect+transform) → reorder by seq → 
 
 ---
 
-## Phase 8 — Compliance UX & ops (2–3 days)
+## Phase 8 — Compliance UX & ops (2–3 days) ✅
 
-**TDD entry:** T8.1 schema test for JSON metrics before expanding counters.
+**TDD entry:** T8.1 schema test for JSON metrics before expanding counters.  
+**Status:** Complete — T8.1–T8.2 green; see [`docs/USAGE.md`](./docs/USAGE.md).
 
 | Item | Detail |
 |---|---|
-| Full JSON metrics §6.2 | All sanitization + warning counters |
-| `--dry-run` parity | Same metrics, no write |
-| `cpni-strip bench` (optional) | Or documented `hyperfine` recipe |
-| Config schema strictness | Unknown `protocols.*` keys → exit 2 |
-| README + man-page style examples | Carrier mask, hash+salt, pipe |
+| Full JSON metrics §6.2 | Stable `sanitization_counts` / `warnings` keys (zero-filled) |
+| `--dry-run` parity | Same sanitization metrics, no write (`bytes_written=0`) |
+| Bench recipe | Documented in [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md) |
+| Config schema strictness | Unknown `protocols.*` keys → exit 2; unknown top-level → warning |
+| README + usage examples | Carrier mask, hash+salt, pipe, dry-run |
 
 **Acceptance:** T8.1–T8.2 green.
 
@@ -447,8 +448,7 @@ Phase 0 ──► Phase 1 (SIP) ──► Phase 2 (Diameter)
 
 ## Near-term recommendation (next 2 weeks)
 
-1. ~~Phases 0–7~~ **done**.  
-2. Phase 8: JSON metrics / config strictness / docs (T8.1+).  
-3. Phase 9: fuzz + release hardening.
+1. ~~Phases 0–8~~ **done**.  
+2. Phase 9: fuzz + release hardening (T9.1–T9.2).
 
 Track progress by flipping test IDs ☐ → ☑ in the [red-test backlog](#red-test-backlog-by-phase) (or mirroring IDs as GitHub issues).

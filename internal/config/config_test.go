@@ -14,9 +14,12 @@ func TestLoadExampleConfig(t *testing.T) {
 		t.Fatal("no caller")
 	}
 	root := filepath.Join(filepath.Dir(file), "..", "..")
-	cfg, err := config.Load(filepath.Join(root, "configs", "config.v2.yaml"))
+	cfg, warnings, err := config.Load(filepath.Join(root, "configs", "config.v2.yaml"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(warnings) != 0 {
+		t.Fatalf("unexpected warnings: %v", warnings)
 	}
 	p, err := cfg.ProfileByName("telecom-carrier-compliance")
 	if err != nil {

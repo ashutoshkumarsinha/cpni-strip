@@ -148,19 +148,28 @@ func DefaultEngine() Engine {
 }
 
 // Load reads and validates a config.v2.yaml file.
-func Load(path string) (*File, error) {
+// Warnings are non-fatal schema notes (e.g. unknown top-level keys).
+func Load(path string) (cfg *File, warnings []string, err error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("read config: %w", err)
+		return nil, nil, fmt.Errorf("read config: %w", err)
+	}
+	var root yaml.Node
+	if err := yaml.Unmarshal(data, &root); err != nil {
+		return nil, nil, fmt.Errorf("parse config: %w", err)
+	}
+	warnings, err = validateSchemaNodes(&root)
+	if err != nil {
+		return nil, warnings, fmt.Errorf("config schema: %w", err)
 	}
 	var f File
-	if err := yaml.Unmarshal(data, &f); err != nil {
-		return nil, fmt.Errorf("parse config: %w", err)
+	if err := root.Decode(&f); err != nil {
+		return nil, warnings, fmt.Errorf("parse config: %w", err)
 	}
 	if err := f.Validate(); err != nil {
-		return nil, err
+		return nil, warnings, err
 	}
-	return &f, nil
+	return &f, warnings, nil
 }
 
 func (f *File) Validate() error {

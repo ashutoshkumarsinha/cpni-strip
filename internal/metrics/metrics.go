@@ -103,8 +103,9 @@ func copyMap(m map[string]uint64) map[string]uint64 {
 	return n
 }
 
-// WriteJSON emits a single-line JSON report.
+// WriteJSON emits a single-line JSON report with a stable §6.2 counter schema.
 func WriteJSON(w io.Writer, r Report) error {
+	r.Metrics.EnsureSchema()
 	enc := json.NewEncoder(w)
 	return enc.Encode(r)
 }

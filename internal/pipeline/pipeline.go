@@ -208,6 +208,7 @@ func (s *runState) runSequential(ctx context.Context) error {
 func recordSIPStats(c *metrics.Collector, stats sip.SanitizeStats) {
 	c.Add("sip_messages_parsed", 1)
 	c.Add("sip_uris_obfuscated", uint64(stats.URIsObfuscated))
+	c.Add("sip_headers_touched", uint64(stats.HeadersTouched))
 	c.Add("sip_display_names_masked", uint64(stats.DisplayMasked))
 	c.Add("sip_auth_usernames_masked", uint64(stats.AuthUserMasked))
 	c.Add("sip_bodies_scanned", uint64(stats.SDPLinesTouched))

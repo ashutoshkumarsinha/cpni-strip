@@ -40,7 +40,7 @@ func TestRADIUS_UserNameMasked(t *testing.T) {
 	if bytes.Contains(payload, []byte("12025550143")) || bytes.Contains(payload, []byte("12025550999")) {
 		t.Fatalf("CPNI remains in RADIUS: %q", payload[20:])
 	}
-	if col.Snapshot().Sanitization["radius_attrs_masked"] < 2 {
+	if col.Snapshot().Sanitization["radius_attributes_dropped"] < 2 {
 		t.Fatalf("metric=%v", col.Snapshot().Sanitization)
 	}
 	// Structure intact
@@ -154,7 +154,7 @@ func TestISUP_IAM(t *testing.T) {
 	if bytes.Contains(payload, []byte{0x21, 0x02, 0x55, 0x50, 0xF9}) {
 		t.Fatal("called digits remain")
 	}
-	if col.Snapshot().Sanitization["isup_params_masked"] < 1 {
+	if col.Snapshot().Sanitization["isup_parameters_masked"] < 1 {
 		t.Fatalf("metric=%v", col.Snapshot().Sanitization)
 	}
 	writeFixture(t, in, "isup_iam.pcap")

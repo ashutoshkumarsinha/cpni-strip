@@ -154,10 +154,15 @@ func ExecuteContext(ctx context.Context, args []string, ver VersionInfo, stdout,
 	var profile *config.Profile
 	var preserveSubnets []string
 	if opts.ConfigPath != "" {
-		cfg, err := config.Load(opts.ConfigPath)
+		cfg, warnings, err := config.Load(opts.ConfigPath)
 		if err != nil {
 			fmt.Fprintf(stderr, "error: %v\n", err)
 			return exitcode.ConfigError
+		}
+		if !opts.Quiet {
+			for _, w := range warnings {
+				fmt.Fprintf(stderr, "warning: %s\n", w)
+			}
 		}
 		engine = cfg.Engine
 		if opts.Threads > 0 {
@@ -310,6 +315,7 @@ func ExecuteContext(ctx context.Context, args []string, ver VersionInfo, stdout,
 	if salt != nil {
 		report.SaltFingerprint = salt.Fingerprint
 	}
+	report.Metrics.EnsureSchema()
 
 	if opts.JSON {
 		_ = metrics.WriteJSON(stderr, report)

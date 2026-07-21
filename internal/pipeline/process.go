@@ -150,7 +150,7 @@ func (s *runState) transformPacket(pkt *pcapio.Packet) (touched bool, err error)
 					s.collector.Warn("radius_sanitize_errors", 1)
 				} else if stats.AttrsMasked > 0 {
 					touched = true
-					s.collector.Add("radius_attrs_masked", uint64(stats.AttrsMasked))
+					s.collector.Add("radius_attributes_dropped", uint64(stats.AttrsMasked))
 					recomputeChecksums(pkt.Data, frame)
 				}
 			} else if gtp.IsPort(frame.SrcPort) || gtp.IsPort(frame.DstPort) {
@@ -184,7 +184,7 @@ func (s *runState) transformPacket(pkt *pcapio.Packet) (touched bool, err error)
 					s.collector.Warn("radius_sanitize_errors", 1)
 				} else if stats.AttrsMasked > 0 {
 					touched = true
-					s.collector.Add("radius_attrs_masked", uint64(stats.AttrsMasked))
+					s.collector.Add("radius_attributes_dropped", uint64(stats.AttrsMasked))
 					recomputeChecksums(pkt.Data, frame)
 				}
 			} else if isup.LooksLike(payload) {
@@ -199,7 +199,7 @@ func (s *runState) transformPacket(pkt *pcapio.Packet) (touched bool, err error)
 					s.collector.Warn("isup_sanitize_errors", 1)
 				} else if stats.ParamsMasked > 0 {
 					touched = true
-					s.collector.Add("isup_params_masked", uint64(stats.ParamsMasked))
+					s.collector.Add("isup_parameters_masked", uint64(stats.ParamsMasked))
 					recomputeChecksums(pkt.Data, frame)
 				}
 			} else if s.wantMedia {
@@ -215,7 +215,7 @@ func (s *runState) transformPacket(pkt *pcapio.Packet) (touched bool, err error)
 						}
 					case media.KindRTCP:
 						if n := rtcp.Sanitize(payload); n > 0 {
-							s.collector.Add("rtcp_sdes_bytes_zeroed", uint64(n))
+							s.collector.Add("rtcp_sdes_zeroed", uint64(n))
 							touched = true
 							recomputeChecksums(pkt.Data, frame)
 						}
@@ -244,7 +244,7 @@ func (s *runState) transformPacket(pkt *pcapio.Packet) (touched bool, err error)
 						copy(payload[isupOff:isupOff+len(isupPayload)], isupPayload)
 					}
 					touched = true
-					s.collector.Add("isup_params_masked", uint64(stats.ParamsMasked))
+					s.collector.Add("isup_parameters_masked", uint64(stats.ParamsMasked))
 					recomputeChecksums(pkt.Data, frame)
 				}
 			}

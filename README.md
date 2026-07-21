@@ -7,7 +7,7 @@ Implementation roadmap: [`ROADMAP.md`](./ROADMAP.md) (includes a test-driven dev
 
 ## Status
 
-Phase 0–7 complete. Parallel workers with ordered egress match single-thread output (T7.1). Next: Phase 8 ops / UX (see [`ROADMAP.md`](./ROADMAP.md)).
+Phase 0–8 complete. JSON audit metrics (`-j`), dry-run parity, and config schema strictness for `protocols.*`. Next: Phase 9 hardening / release (see [`ROADMAP.md`](./ROADMAP.md)).
 
 ## Build
 
@@ -20,10 +20,24 @@ make build
 
 ## Quick usage
 
+Carrier mask with profile + JSON audit:
+
 ```bash
 cpni-strip -i capture.pcapng -o clean.pcapng \
   -c configs/config.v2.yaml -p telecom-carrier-compliance \
   --strip-media --anon-ips -j
+```
+
+Hash + salt:
+
+```bash
+cpni-strip -i in.pcap -o out.pcap -m hash --salt-file /path/to/vault.salt -j
+```
+
+Dry-run (metrics only):
+
+```bash
+cpni-strip -i capture.pcapng -n -j
 ```
 
 stdin/stdout streaming:
@@ -31,6 +45,8 @@ stdin/stdout streaming:
 ```bash
 tcpdump -i eth0 -w - | cpni-strip -i - -o - -m mask --strip-media > clean.pcap
 ```
+
+More recipes: [`docs/USAGE.md`](./docs/USAGE.md). Benchmarks: [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md).
 
 ## Layout
 
