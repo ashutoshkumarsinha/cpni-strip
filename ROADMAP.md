@@ -2,7 +2,7 @@
 
 Phased plan to take the current Go scaffold to the production behavior defined in [`cpni-strip.md`](./cpni-strip.md). Each phase ends with mergeable, testable increments — prefer shipping vertical slices over unfinished breadth.
 
-**Current state:** Phase 0–4 complete. SIP/Diameter CPNI, capture I/O, media strip, CryptoPAn, IPv6 checksums, fragment budget. Next: Phase 5 RADIUS / GTP / ISUP.
+**Current state:** Phase 0–5 complete. SIP/Diameter/RADIUS/GTP/ISUP CPNI sanitization, capture I/O, media/CryptoPAn. Next: Phase 6 modes / determinism.
 
 ---
 
@@ -150,9 +150,9 @@ Write these tests **before** the corresponding implementation. Status: ☐ red /
 
 | ID | Test | Asserts |
 |---|---|---|
-| T5.1 | RADIUS User-Name / Calling-Station-Id stripped or masked | fixture |
-| T5.2 | GTP Create Session IMSI/MSISDN masked; TEID identical | fixture |
-| T5.3 | ISUP IAM called/calling party BCD masked; still Q.763-shaped | fixture |
+| T5.1 | RADIUS User-Name / Calling-Station-Id stripped or masked | fixture ☑ |
+| T5.2 | GTP Create Session IMSI/MSISDN masked; TEID identical | fixture ☑ |
+| T5.3 | ISUP IAM called/calling party BCD masked; still Q.763-shaped | fixture ☑ |
 
 #### Phase 6 — Modes / determinism
 
@@ -331,19 +331,18 @@ Suggested coverage floors (raise over time):
 
 ---
 
-## Phase 5 — Remaining telecom protocols (4–6 days)
+## Phase 5 — Remaining telecom protocols (4–6 days) ✅
 
 **Goal:** Spec §2.1b breadth for carrier handoff profiles.  
-**TDD entry:** one red fixture test per protocol (T5.x) before dissector code.
+**TDD entry:** one red fixture test per protocol (T5.x) before dissector code.  
+**Status:** Complete — T5.1–T5.3 green; fixtures `radius_access.pcap`, `gtp_create_session.pcap`, `isup_iam.pcap`.
 
 | Protocol | Priority | Key fields |
 |---|---|---|
-| RADIUS | P1 | Attrs 1, 30, 31; optional Message-Authenticator repair |
-| GTP-C | P1 | IMSI, MSISDN, IMEI; preserve TEID |
-| ISUP/MTP | P2 | Party number params BCD/TBCD |
-| MGCP/H.248 | P3 | Endpoint / E.164 in observed events |
-
-Ship RADIUS + GTP before ISUP unless a carrier fixture demands SS7 first.
+| RADIUS | P1 | Attrs 1, 30, 31, 32 (in-place; length-preserving) |
+| GTP-C | P1 | IMSI, MSISDN, IMEI; TEID / F-TEID preserved |
+| ISUP/MTP | P2 | Party number params BCD (IAM called/calling) |
+| MGCP/H.248 | P3 | Deferred |
 
 **Acceptance:** T5.1–T5.3 green for shipped protocols.
 
@@ -447,8 +446,8 @@ Phase 0 ──► Phase 1 (SIP) ──► Phase 2 (Diameter)
 
 ## Near-term recommendation (next 2 weeks)
 
-1. ~~Phases 0–4~~ **done** (SIP + Diameter + I/O + media/anon).  
-2. Phase 5: RADIUS / GTP / ISUP (T5.1+).  
+1. ~~Phases 0–5~~ **done**.  
+2. Phase 6: strip/hash polish + determinism (T6.1+).  
 3. Defer worker pool until **T6.4** exists.
 
 Track progress by flipping test IDs ☐ → ☑ in the [red-test backlog](#red-test-backlog-by-phase) (or mirroring IDs as GitHub issues).

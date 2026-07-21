@@ -14,9 +14,12 @@
 | `pcapng_with_secrets.pcapng` | DSB block for drop tests — Phase 3 |
 | `rtp_g711.pcap` | INVITE SDP + RTP payload — Phase 4 |
 | `ipv4_fragments.pcap` | Fragment budget stress — Phase 4 |
+| `radius_access.pcap` | Access-Request User-Name / Calling-Station-Id — Phase 5 |
+| `gtp_create_session.pcap` | GTPv2 Create Session IMSI/MSISDN — Phase 5 |
+| `isup_iam.pcap` | ISUP IAM called/calling party — Phase 5 |
 
-Regenerate: `go test ./internal/dissect/sip/ -run TestWritePhase1Fixtures`, `go test ./internal/dissect/diameter/ -run TestWritePhase2Fixtures`, `go test ./internal/pcapio/ -run TestPCAPNG_DSBDropped`, and `go test ./internal/pipeline/ -run 'TestStripMedia|TestFragmentBudget'`.
+Regenerate: Phase 1–2 fixture tests, `TestPCAPNG_DSBDropped`, `TestStripMedia|TestFragmentBudget`, and `go test ./internal/pipeline/ -run 'RADIUS|GTP|ISUP'`.
 
 ## Planned
 
-- `isup_iam.pcap`, `radius_access.pcap`, `gtp_create_session.pcap`
+- (none for Phase 5; MGCP/H.248 deferred)

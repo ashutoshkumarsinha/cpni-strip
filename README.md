@@ -7,7 +7,7 @@ Implementation roadmap: [`ROADMAP.md`](./ROADMAP.md) (includes a test-driven dev
 
 ## Status
 
-Phase 0–4 complete. SIP/Diameter CPNI, capture I/O, media strip (SDP→RTP), CryptoPAn, IPv6 checksums, and fragment budgets are in place. Next: Phase 5 RADIUS / GTP / ISUP (see [`ROADMAP.md`](./ROADMAP.md)).
+Phase 0–5 complete. SIP, Diameter, RADIUS, GTP-C, and ISUP CPNI sanitization are in place along with capture I/O and media/CryptoPAn. Next: Phase 6 modes / determinism (see [`ROADMAP.md`](./ROADMAP.md)).
 
 ## Build
 

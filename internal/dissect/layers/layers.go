@@ -174,9 +174,31 @@ func parseL4(data []byte, f *Frame) bool {
 		}
 		f.SrcPort = binary.BigEndian.Uint16(data[off : off+2])
 		f.DstPort = binary.BigEndian.Uint16(data[off+2 : off+4])
-		f.Payload = off + 12 // approximate; chunk walk later
+		// Walk chunks for first DATA (type 0) user payload.
+		f.Payload = sctpDataPayload(data, off)
 	default:
 		f.Payload = off
 	}
 	return true
+}
+
+func sctpDataPayload(data []byte, sctpOff int) int {
+	off := sctpOff + 12
+	for off+4 <= len(data) {
+		ctype := data[off]
+		clen := int(binary.BigEndian.Uint16(data[off+2 : off+4]))
+		if clen < 4 {
+			break
+		}
+		padded := (clen + 3) &^ 3
+		if off+padded > len(data) {
+			break
+		}
+		if ctype == 0 && clen >= 16 {
+			// DATA chunk: type(1)+flags(1)+len(2)+TSN(4)+stream(2)+seq(2)+PPI(4)+user
+			return off + 16
+		}
+		off += padded
+	}
+	return sctpOff + 12
 }

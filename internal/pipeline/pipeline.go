@@ -14,9 +14,12 @@ import (
 	"github.com/deeproot/cpni-strip/internal/crypto"
 	"github.com/deeproot/cpni-strip/internal/dissect"
 	"github.com/deeproot/cpni-strip/internal/dissect/diameter"
+	"github.com/deeproot/cpni-strip/internal/dissect/gtp"
 	"github.com/deeproot/cpni-strip/internal/dissect/ipfrag"
+	"github.com/deeproot/cpni-strip/internal/dissect/isup"
 	"github.com/deeproot/cpni-strip/internal/dissect/layers"
 	"github.com/deeproot/cpni-strip/internal/dissect/media"
+	"github.com/deeproot/cpni-strip/internal/dissect/radius"
 	"github.com/deeproot/cpni-strip/internal/dissect/rtcp"
 	"github.com/deeproot/cpni-strip/internal/dissect/rtp"
 	"github.com/deeproot/cpni-strip/internal/dissect/sip"
@@ -105,6 +108,9 @@ func Run(opts Options, collector *metrics.Collector) (format pcapio.Format, err 
 	}
 	var sipProf *config.SIPProfile
 	var diamProf *config.DiameterProfile
+	var radProf *config.RADIUSProfile
+	var gtpProf *config.GTPProfile
+	var isupProf *config.ISUPProfile
 	if opts.Profile != nil && opts.Profile.Protocols.SIP != nil {
 		sipProf = opts.Profile.Protocols.SIP
 		if sipProf.MaskChar != "" {
@@ -119,6 +125,9 @@ func Run(opts Options, collector *metrics.Collector) (format pcapio.Format, err 
 		}
 	}
 	if opts.Profile != nil {
+		radProf = opts.Profile.Protocols.RADIUS
+		gtpProf = opts.Profile.Protocols.GTP
+		isupProf = opts.Profile.Protocols.ISUP
 		eng.NormalizeE164 = opts.Profile.NormalizeE164
 	}
 	if opts.Salt != nil {
@@ -213,6 +222,74 @@ func Run(opts Options, collector *metrics.Collector) (format pcapio.Format, err 
 							frame, _ = layers.Parse(pkt.Data, pkt.LinkType)
 						}
 					}
+				} else if radius.IsPort(frame.SrcPort) || radius.IsPort(frame.DstPort) {
+					stats, serr := radius.SanitizeMessage(payload, radius.SanitizeOptions{
+						Profile: radProf, Action: action, MaskChar: eng.MaskChar, Hasher: eng.Hasher,
+					})
+					if serr != nil {
+						if opts.Strict {
+							err = serr
+							return format, err
+						}
+						skipped++
+						collector.Warn("radius_sanitize_errors", 1)
+					} else if stats.AttrsMasked > 0 {
+						touched = true
+						collector.Add("radius_attrs_masked", uint64(stats.AttrsMasked))
+						recomputeChecksums(pkt.Data, frame)
+					}
+				} else if gtp.IsPort(frame.SrcPort) || gtp.IsPort(frame.DstPort) {
+					teidBefore := gtpHeaderTEID(payload)
+					stats, serr := gtp.SanitizeMessage(payload, gtp.SanitizeOptions{
+						Profile: gtpProf, Action: action, MaskChar: eng.MaskChar, Hasher: eng.Hasher,
+					})
+					if serr != nil {
+						if opts.Strict {
+							err = serr
+							return format, err
+						}
+						skipped++
+						collector.Warn("gtp_sanitize_errors", 1)
+					} else if stats.IEsMasked > 0 {
+						touched = true
+						collector.Add("gtp_ies_masked", uint64(stats.IEsMasked))
+						if teidBefore == gtpHeaderTEID(payload) {
+							collector.Add("gtp_teid_preserved", 1)
+						}
+						recomputeChecksums(pkt.Data, frame)
+					}
+				} else if radius.LooksLike(payload) {
+					stats, serr := radius.SanitizeMessage(payload, radius.SanitizeOptions{
+						Profile: radProf, Action: action, MaskChar: eng.MaskChar, Hasher: eng.Hasher,
+					})
+					if serr != nil {
+						if opts.Strict {
+							err = serr
+							return format, err
+						}
+						skipped++
+						collector.Warn("radius_sanitize_errors", 1)
+					} else if stats.AttrsMasked > 0 {
+						touched = true
+						collector.Add("radius_attrs_masked", uint64(stats.AttrsMasked))
+						recomputeChecksums(pkt.Data, frame)
+					}
+				} else if isup.LooksLike(payload) {
+					stats, serr := isup.SanitizeMessage(payload, isup.SanitizeOptions{
+						Profile: isupProf, Action: action, MaskChar: eng.MaskChar, Hasher: eng.Hasher,
+					})
+					if serr != nil {
+						if opts.Strict {
+							err = serr
+							return format, err
+						}
+						skipped++
+						collector.Warn("isup_sanitize_errors", 1)
+					} else if stats.ParamsMasked > 0 {
+						touched = true
+						collector.Add("isup_params_masked", uint64(stats.ParamsMasked))
+						recomputeChecksums(pkt.Data, frame)
+					}
 				} else if wantMedia {
 					if kind, mok := portMap.Lookup(frame.SrcPort, frame.DstPort); mok {
 						switch kind {
@@ -231,6 +308,33 @@ func Run(opts Options, collector *metrics.Collector) (format pcapio.Format, err 
 								recomputeChecksums(pkt.Data, frame)
 							}
 						}
+					}
+				}
+			case layers.ProtoSCTP:
+				isupPayload := payload
+				isupOff := 0
+				if m3ua, off, ok := isup.ExtractFromM3UA(payload); ok {
+					isupPayload = m3ua
+					isupOff = off
+				}
+				if isup.LooksLike(isupPayload) {
+					stats, serr := isup.SanitizeMessage(isupPayload, isup.SanitizeOptions{
+						Profile: isupProf, Action: action, MaskChar: eng.MaskChar, Hasher: eng.Hasher,
+					})
+					if serr != nil {
+						if opts.Strict {
+							err = serr
+							return format, err
+						}
+						skipped++
+						collector.Warn("isup_sanitize_errors", 1)
+					} else if stats.ParamsMasked > 0 {
+						if isupOff > 0 {
+							copy(payload[isupOff:isupOff+len(isupPayload)], isupPayload)
+						}
+						touched = true
+						collector.Add("isup_params_masked", uint64(stats.ParamsMasked))
+						recomputeChecksums(pkt.Data, frame)
 					}
 				}
 			case layers.ProtoTCP:
@@ -441,6 +545,22 @@ func isSIPPort(f layers.Frame) bool {
 
 func isDiameterPort(f layers.Frame) bool {
 	return f.SrcPort == 3868 || f.DstPort == 3868
+}
+
+func gtpHeaderTEID(payload []byte) uint32 {
+	if len(payload) < 8 {
+		return 0
+	}
+	ver := payload[0] >> 5
+	switch ver {
+	case 1:
+		return binary.BigEndian.Uint32(payload[4:8])
+	case 2:
+		if (payload[0]>>3)&1 == 1 {
+			return binary.BigEndian.Uint32(payload[4:8])
+		}
+	}
+	return 0
 }
 
 func completeSIPMessage(payload []byte) bool {
