@@ -50,7 +50,6 @@ func Parse(data []byte, linkType uint32) (Frame, bool) {
 		}
 		ethertype := binary.BigEndian.Uint16(data[12:14])
 		off = 14
-		// VLAN / QinQ
 		for ethertype == ProtoVLAN || ethertype == 0x88a8 {
 			if len(data) < off+4 {
 				return f, false
@@ -60,6 +59,22 @@ func Parse(data []byte, linkType uint32) (Frame, bool) {
 		}
 		f.L3Proto = ethertype
 		f.L3Offset = off
+	case LinkLinuxSLL:
+		// 16-byte cooked header; protocol at offset 14
+		if len(data) < 16 {
+			return f, false
+		}
+		f.L3Proto = binary.BigEndian.Uint16(data[14:16])
+		f.L3Offset = 16
+		off = 16
+	case LinkLinuxSLL2:
+		// 20-byte SLL2; protocol at offset 0
+		if len(data) < 20 {
+			return f, false
+		}
+		f.L3Proto = binary.BigEndian.Uint16(data[0:2])
+		f.L3Offset = 20
+		off = 20
 	case LinkRaw:
 		f.L3Offset = 0
 		if len(data) > 0 && data[0]>>4 == 4 {
@@ -80,7 +95,6 @@ func Parse(data []byte, linkType uint32) (Frame, bool) {
 			f.L3Proto = ProtoIPv6
 		}
 	default:
-		// Best-effort: assume Ethernet layout.
 		if len(data) < 14 {
 			return f, false
 		}

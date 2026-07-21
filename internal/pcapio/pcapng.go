@@ -4,25 +4,36 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
-	"os"
 )
 
-// Minimal PCAPNG enhanced packet block reader/writer.
-// Full option / NRB / DSB handling will expand per spec §1.3.
+const (
+	blockIDB = 0x00000001
+	blockNRB = 0x00000004
+	blockEPB = 0x00000006
+	blockDSB = 0x0000000a
+
+	optEndofopt = 0
+	optComment  = 1
+)
 
 type pcapngReader struct {
-	r         io.Reader
-	closer    io.Closer
-	owned     bool
-	linkType  uint32
-	bytesRead uint64
-	seq       uint64
+	r            io.Reader
+	closer       io.Closer
+	linkType     uint32
+	snaplen      uint32
+	bytesRead    uint64
+	seq          uint64
+	stats        CaptureStats
+	scanComments bool
+	idbSnaplen   uint32
 }
 
-func newPCAPNGReader(f *os.File, magic [4]byte, owned bool) (*pcapngReader, error) {
-	pr := &pcapngReader{r: f, closer: f, owned: owned, bytesRead: 4}
+func newPCAPNGReader(r io.Reader, closer io.Closer, owned bool, magic [4]byte, opts ReaderOptions) (*pcapngReader, error) {
+	_ = owned
+	_ = magic
+	pr := &pcapngReader{r: r, closer: closer, bytesRead: 4, scanComments: opts.ScanComments, linkType: 1}
 	restLen := make([]byte, 4)
-	if _, err := io.ReadFull(f, restLen); err != nil {
+	if _, err := io.ReadFull(r, restLen); err != nil {
 		return nil, err
 	}
 	pr.bytesRead += 4
@@ -31,20 +42,26 @@ func newPCAPNGReader(f *os.File, magic [4]byte, owned bool) (*pcapngReader, erro
 		return nil, fmt.Errorf("invalid pcapng SHB length %d", blockLen)
 	}
 	remaining := make([]byte, blockLen-8)
-	if _, err := io.ReadFull(f, remaining); err != nil {
+	if _, err := io.ReadFull(r, remaining); err != nil {
 		return nil, err
 	}
 	pr.bytesRead += uint64(len(remaining))
-	pr.linkType = 1 // Ethernet until IDB seen
+	// Scan SHB options for comments.
+	if opts.ScanComments && len(remaining) > 20 {
+		// remaining = byte-order(4)+ver(4)+sectionlen(8)+options+trailing(4)
+		pr.scanOptions(remaining[16 : len(remaining)-4])
+	}
 	return pr, nil
 }
 
-func (p *pcapngReader) Format() Format    { return FormatPCAPNG }
-func (p *pcapngReader) LinkType() uint32  { return p.linkType }
-func (p *pcapngReader) BytesRead() uint64 { return p.bytesRead }
+func (p *pcapngReader) Format() Format             { return FormatPCAPNG }
+func (p *pcapngReader) LinkType() uint32           { return p.linkType }
+func (p *pcapngReader) BytesRead() uint64          { return p.bytesRead }
+func (p *pcapngReader) CaptureStats() CaptureStats { return p.stats }
+func (p *pcapngReader) Snaplen() uint32            { return p.idbSnaplen }
 
 func (p *pcapngReader) Close() error {
-	if p.owned && p.closer != nil {
+	if p.closer != nil {
 		return p.closer.Close()
 	}
 	return nil
@@ -71,7 +88,6 @@ func (p *pcapngReader) Next() (*Packet, error) {
 		}
 		p.bytesRead += uint64(len(body))
 
-		// Trailing block-length field is the last 4 bytes of body.
 		if len(body) < 4 {
 			return nil, fmt.Errorf("pcapng block body too short")
 		}
@@ -82,11 +98,17 @@ func (p *pcapngReader) Next() (*Packet, error) {
 		content := body[:len(body)-4]
 
 		switch blockType {
-		case 0x00000001: // Interface Description Block
+		case blockIDB:
 			if len(content) >= 4 {
 				p.linkType = uint32(binary.LittleEndian.Uint16(content[0:2]))
 			}
-		case 0x00000006: // Enhanced Packet Block
+			if len(content) >= 8 {
+				p.idbSnaplen = binary.LittleEndian.Uint32(content[4:8])
+			}
+			if p.scanComments && len(content) > 8 {
+				p.scanOptions(content[8:])
+			}
+		case blockEPB:
 			if len(content) < 20 {
 				continue
 			}
@@ -100,6 +122,9 @@ func (p *pcapngReader) Next() (*Packet, error) {
 			}
 			data := make([]byte, capLen)
 			copy(data, content[20:20+capLen])
+			if p.scanComments && 20+padded < len(content) {
+				p.scanOptions(content[20+padded:])
+			}
 			p.seq++
 			ts := (uint64(tsHigh) << 32) | uint64(tsLow)
 			return &Packet{
@@ -111,7 +136,11 @@ func (p *pcapngReader) Next() (*Packet, error) {
 				Data:       data,
 				LinkType:   p.linkType,
 			}, nil
-		case 0x0000000a: // Decryption Secrets Block — drop on rewrite
+		case blockDSB:
+			p.stats.DSBDropped++
+			continue
+		case blockNRB:
+			p.stats.NRBDropped++
 			continue
 		default:
 			continue
@@ -119,16 +148,43 @@ func (p *pcapngReader) Next() (*Packet, error) {
 	}
 }
 
+func (p *pcapngReader) scanOptions(opts []byte) {
+	off := 0
+	for off+4 <= len(opts) {
+		code := binary.LittleEndian.Uint16(opts[off : off+2])
+		length := int(binary.LittleEndian.Uint16(opts[off+2 : off+4]))
+		off += 4
+		if code == optEndofopt {
+			return
+		}
+		if off+length > len(opts) {
+			return
+		}
+		val := opts[off : off+length]
+		if code == optComment && p.scanComments {
+			if ContainsCPNI(val) {
+				_, n := RedactCPNIInText(val, 'X')
+				if n > 0 {
+					p.stats.CommentsRedacted += uint64(n)
+				} else {
+					p.stats.CommentsRedacted++
+				}
+			}
+		}
+		off += (length + 3) &^ 3
+	}
+}
+
 type pcapngWriter struct {
 	w            io.Writer
 	closer       io.Closer
-	owned        bool
 	linkType     uint32
+	snaplen      uint32
 	bytesWritten uint64
 }
 
-func newPCAPNGWriter(f *os.File, owned bool, linkType uint32) (*pcapngWriter, error) {
-	pw := &pcapngWriter{w: f, closer: f, owned: owned, linkType: linkType}
+func newPCAPNGWriter(w io.Writer, closer io.Closer, linkType uint32, snaplen uint32) (*pcapngWriter, error) {
+	pw := &pcapngWriter{w: w, closer: closer, linkType: linkType, snaplen: snaplen}
 	shb := make([]byte, 28)
 	binary.LittleEndian.PutUint32(shb[0:4], magicPCAPNG)
 	binary.LittleEndian.PutUint32(shb[4:8], 28)
@@ -137,20 +193,19 @@ func newPCAPNGWriter(f *os.File, owned bool, linkType uint32) (*pcapngWriter, er
 	binary.LittleEndian.PutUint16(shb[14:16], 0)
 	binary.LittleEndian.PutUint64(shb[16:24], 0xffffffffffffffff)
 	binary.LittleEndian.PutUint32(shb[24:28], 28)
-	n, err := f.Write(shb)
+	n, err := w.Write(shb)
 	pw.bytesWritten += uint64(n)
 	if err != nil {
 		return nil, err
 	}
-	// IDB without options: 20 bytes total.
 	idb := make([]byte, 20)
-	binary.LittleEndian.PutUint32(idb[0:4], 0x00000001)
+	binary.LittleEndian.PutUint32(idb[0:4], blockIDB)
 	binary.LittleEndian.PutUint32(idb[4:8], 20)
 	binary.LittleEndian.PutUint16(idb[8:10], uint16(linkType))
 	binary.LittleEndian.PutUint16(idb[10:12], 0)
-	binary.LittleEndian.PutUint32(idb[12:16], 0)
+	binary.LittleEndian.PutUint32(idb[12:16], snaplen) // 0 = no limit
 	binary.LittleEndian.PutUint32(idb[16:20], 20)
-	n, err = f.Write(idb)
+	n, err = w.Write(idb)
 	pw.bytesWritten += uint64(n)
 	return pw, err
 }
@@ -163,10 +218,9 @@ func (p *pcapngWriter) Write(pkt *Packet) error {
 	}
 	capLen := pkt.CapLen
 	padded := (capLen + 3) &^ 3
-	// type(4)+blen(4)+iface(4)+tsH(4)+tsL(4)+cap(4)+wire(4)+data(padded)+blen(4)
 	blockLen := 32 + int(padded)
 	buf := make([]byte, blockLen)
-	binary.LittleEndian.PutUint32(buf[0:4], 0x00000006)
+	binary.LittleEndian.PutUint32(buf[0:4], blockEPB)
 	binary.LittleEndian.PutUint32(buf[4:8], uint32(blockLen))
 	binary.LittleEndian.PutUint32(buf[8:12], 0)
 	ts := uint64(pkt.TimestampS)*1_000_000 + uint64(pkt.TimestampU)
@@ -175,7 +229,6 @@ func (p *pcapngWriter) Write(pkt *Packet) error {
 	binary.LittleEndian.PutUint32(buf[20:24], capLen)
 	binary.LittleEndian.PutUint32(buf[24:28], pkt.WireLen)
 	copy(buf[28:28+capLen], pkt.Data[:capLen])
-	// padding already zero
 	binary.LittleEndian.PutUint32(buf[blockLen-4:], uint32(blockLen))
 	n, err := p.w.Write(buf)
 	p.bytesWritten += uint64(n)
@@ -183,8 +236,56 @@ func (p *pcapngWriter) Write(pkt *Packet) error {
 }
 
 func (p *pcapngWriter) Close() error {
-	if p.owned && p.closer != nil {
+	if p.closer != nil {
 		return p.closer.Close()
 	}
 	return nil
+}
+
+// CountBlocksOfType counts PCAPNG blocks of the given type in a (possibly compressed) file.
+func CountBlocksOfType(path string, want uint32) (int, error) {
+	r, closer, _, err := openMaybeCompressed(path)
+	if err != nil {
+		return 0, err
+	}
+	defer closer.Close()
+
+	var magic [4]byte
+	if _, err := io.ReadFull(r, magic[:]); err != nil {
+		return 0, err
+	}
+	if binary.LittleEndian.Uint32(magic[:]) != magicPCAPNG {
+		return 0, fmt.Errorf("not pcapng")
+	}
+	restLen := make([]byte, 4)
+	if _, err := io.ReadFull(r, restLen); err != nil {
+		return 0, err
+	}
+	blockLen := binary.LittleEndian.Uint32(restLen)
+	rest := make([]byte, blockLen-8)
+	if _, err := io.ReadFull(r, rest); err != nil {
+		return 0, err
+	}
+	n := 0
+	for {
+		hdr := make([]byte, 8)
+		if _, err := io.ReadFull(r, hdr); err != nil {
+			if err == io.EOF {
+				return n, nil
+			}
+			return n, err
+		}
+		bt := binary.LittleEndian.Uint32(hdr[0:4])
+		bl := binary.LittleEndian.Uint32(hdr[4:8])
+		if bl < 8 {
+			return n, fmt.Errorf("bad block length")
+		}
+		body := make([]byte, bl-8)
+		if _, err := io.ReadFull(r, body); err != nil {
+			return n, err
+		}
+		if bt == want {
+			n++
+		}
+	}
 }

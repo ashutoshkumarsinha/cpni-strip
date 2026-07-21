@@ -7,7 +7,7 @@ Implementation roadmap: [`ROADMAP.md`](./ROADMAP.md) (includes a test-driven dev
 
 ## Status
 
-Phase 0–2 complete. SIP and Diameter CPNI sanitization with fixtures are in place. Next: Phase 3 capture I/O (see [`ROADMAP.md`](./ROADMAP.md)).
+Phase 0–3 complete. SIP/Diameter CPNI sanitization and capture I/O (PCAPNG DSB/NRB, gzip/zstd, SLL/Raw, snaplen, pipes) are in place. Next: Phase 4 media / anon / checksums (see [`ROADMAP.md`](./ROADMAP.md)).
 
 ## Build
 

@@ -43,6 +43,9 @@ type Options struct {
 	Context         context.Context
 	PartialPath     string
 	AfterPacket     func(seq uint64)
+	Compress        string
+	Snaplen         int
+	ScanComments    bool
 }
 
 // Run executes the reader → dissect → transform → checksum → writer pipeline.
@@ -52,7 +55,9 @@ func Run(opts Options, collector *metrics.Collector) (format pcapio.Format, err 
 		ctx = context.Background()
 	}
 
-	reader, err := pcapio.OpenReader(opts.Input)
+	reader, err := pcapio.OpenReaderOpts(opts.Input, pcapio.ReaderOptions{
+		ScanComments: opts.ScanComments,
+	})
 	if err != nil {
 		return pcapio.FormatUnknown, err
 	}
@@ -66,7 +71,16 @@ func Run(opts Options, collector *metrics.Collector) (format pcapio.Format, err 
 
 	var writer pcapio.Writer
 	if !opts.DryRun {
-		writer, err = pcapio.OpenWriter(writePath, reader.Format(), reader.LinkType())
+		var snap uint32
+		if opts.Snaplen > 0 {
+			snap = uint32(opts.Snaplen)
+		}
+		writer, err = pcapio.OpenWriterOpts(writePath, pcapio.WriteOptions{
+			Format:   reader.Format(),
+			LinkType: reader.LinkType(),
+			Snaplen:  snap,
+			Compress: opts.Compress,
+		})
 		if err != nil {
 			return format, err
 		}
@@ -302,6 +316,14 @@ func Run(opts Options, collector *metrics.Collector) (format pcapio.Format, err 
 			transformed++
 		}
 
+		if opts.Snaplen > 0 && int(pkt.CapLen) > opts.Snaplen {
+			pkt.Data = pkt.Data[:opts.Snaplen]
+			pkt.CapLen = uint32(opts.Snaplen)
+			if !opts.PreserveWireLen {
+				pkt.WireLen = pkt.CapLen
+			}
+		}
+
 		if !opts.DryRun && writer != nil {
 			if werr := writer.Write(pkt); werr != nil {
 				err = fmt.Errorf("write packet: %w", werr)
@@ -339,6 +361,12 @@ func Run(opts Options, collector *metrics.Collector) (format pcapio.Format, err 
 
 	collector.SetPackets(total, transformed, skipped)
 	collector.SetBytes(reader.BytesRead(), written)
+	if sr, ok := reader.(pcapio.StatsReader); ok {
+		st := sr.CaptureStats()
+		collector.Add("pcapng_secrets_blocks_dropped", st.DSBDropped)
+		collector.Add("pcapng_nrb_dropped", st.NRBDropped)
+		collector.Add("pcapng_comments_redacted", st.CommentsRedacted)
+	}
 	return format, nil
 }
 

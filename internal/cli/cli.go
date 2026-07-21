@@ -221,7 +221,7 @@ func ExecuteContext(ctx context.Context, args []string, ver VersionInfo, stdout,
 	}
 
 	collector := metrics.NewCollector()
-	pipeOpts := pipeline.Options{
+	format, err := pipeline.Run(pipeline.Options{
 		Input:           opts.Input,
 		Output:          opts.Output,
 		Mode:            mode,
@@ -238,9 +238,10 @@ func ExecuteContext(ctx context.Context, args []string, ver VersionInfo, stdout,
 		CryptoPAn:       pan,
 		Context:         ctx,
 		PartialPath:     partial,
-	}
-
-	format, err := pipeline.Run(pipeOpts, collector)
+		Compress:        opts.Compress,
+		Snaplen:         opts.Snaplen,
+		ScanComments:    opts.ScanComments,
+	}, collector)
 	if err != nil {
 		cleanupPartial(partial, opts.KeepPartial)
 		fmt.Fprintf(stderr, "error: %v\n", err)

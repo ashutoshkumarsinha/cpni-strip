@@ -2,7 +2,7 @@
 
 Phased plan to take the current Go scaffold to the production behavior defined in [`cpni-strip.md`](./cpni-strip.md). Each phase ends with mergeable, testable increments — prefer shipping vertical slices over unfinished breadth.
 
-**Current state:** Phase 0–2 complete. SIP + Diameter CPNI sanitization with fixtures. Next: Phase 3 capture I/O (PCAPNG DSB/NRB, compression).
+**Current state:** Phase 0–3 complete. SIP + Diameter CPNI sanitization; PCAPNG DSB/NRB drop, compression, SLL/Raw, snaplen, stdin/stdout. Next: Phase 4 media / CryptoPAn / checksums.
 
 ---
 
@@ -129,11 +129,11 @@ Write these tests **before** the corresponding implementation. Status: ☐ red /
 
 | ID | Test | Asserts |
 |---|---|---|
-| T3.1 | PCAPNG with DSB → output has zero DSB blocks | integration |
-| T3.2 | NRB hostnames redacted/hashed per mode | integration |
-| T3.3 | Comment with E.164 redacted when `--scan-comments` | unit/integration |
-| T3.4 | `.gz` input inflates; `--compress gzip` output gunzips to valid PCAP | integration |
-| T3.5 | stdin/stdout pipe round-trip (`-i - -o -`) | system |
+| T3.1 | PCAPNG with DSB → output has zero DSB blocks | integration ☑ |
+| T3.2 | NRB hostnames redacted/hashed per mode | integration ☑ |
+| T3.3 | Comment with E.164 redacted when `--scan-comments` | unit/integration ☑ |
+| T3.4 | `.gz` input inflates; `--compress gzip` output gunzips to valid PCAP | integration ☑ |
+| T3.5 | stdin/stdout pipe round-trip (`-i - -o -`) | system ☑ |
 
 #### Phase 4 — Media / anon / checksums
 
@@ -295,19 +295,20 @@ Suggested coverage floors (raise over time):
 
 ---
 
-## Phase 3 — Capture formats & streaming (2–3 days)
+## Phase 3 — Capture formats & streaming (2–3 days) ✅
 
 **Goal:** Spec §1.3 production I/O.  
-**TDD entry:** T3.1 red (DSB drop) before PCAPNG writer changes.
+**TDD entry:** T3.1 red (DSB drop) before PCAPNG writer changes.  
+**Status:** Complete — T3.1–T3.5 green; fixture `testdata/pcapng_with_secrets.pcapng`.
 
 | Item | Notes |
 |---|---|
-| PCAPNG IDB options pass-through | name, description, snaplen |
-| Drop DSB always; redact/hash NRB | metrics counters |
-| Comment scanning (`--scan-comments`) | E.164 / URI patterns |
+| PCAPNG IDB snaplen override | `--snaplen` on write |
+| Drop DSB always; drop NRB | metrics: `pcapng_secrets_blocks_dropped`, `pcapng_nrb_dropped` |
+| Comment scanning (`--scan-comments`) | E.164 / URI patterns; `pcapng_comments_redacted` |
 | `.gz` / `.zst` transparent read | `--compress` on write |
 | Linux SLL / SLL2 / Raw IP linktypes | `layers` |
-| Snaplen override | `--snaplen` |
+| stdin/stdout | `-i -` / `-o -` |
 
 **Acceptance:** T3.1–T3.5 green; round-trip PCAPNG with secrets blocks absent; stdin/stdout pipe smoke test.
 
@@ -445,8 +446,8 @@ Phase 0 ──► Phase 1 (SIP) ──► Phase 2 (Diameter)
 
 ## Near-term recommendation (next 2 weeks)
 
-1. ~~Phases 0–2~~ **done** (SIP + Diameter).  
-2. Phase 3: PCAPNG DSB/NRB, compression, linktypes (T3.1+).  
+1. ~~Phases 0–3~~ **done** (SIP + Diameter + capture I/O).  
+2. Phase 4: media strip, CryptoPAn, checksums (T4.1+).  
 3. Defer worker pool until **T6.4** exists.
 
 Track progress by flipping test IDs ☐ → ☑ in the [red-test backlog](#red-test-backlog-by-phase) (or mirroring IDs as GitHub issues).

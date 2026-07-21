@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
-	"os"
 )
 
 type pcapReader struct {
@@ -18,8 +17,8 @@ type pcapReader struct {
 	seq       uint64
 }
 
-func newPCAPReader(f *os.File, magic [4]byte, owned bool) (*pcapReader, error) {
-	pr := &pcapReader{r: f, closer: f, owned: owned}
+func newPCAPReader(r io.Reader, closer io.Closer, owned bool, magic [4]byte) (*pcapReader, error) {
+	pr := &pcapReader{r: r, closer: closer, owned: owned}
 	m := binary.LittleEndian.Uint32(magic[:])
 	switch m {
 	case magicPCAPLE:
@@ -35,7 +34,7 @@ func newPCAPReader(f *os.File, magic [4]byte, owned bool) (*pcapReader, error) {
 	pr.bytesRead = 4
 
 	rest := make([]byte, 20)
-	if _, err := io.ReadFull(f, rest); err != nil {
+	if _, err := io.ReadFull(r, rest); err != nil {
 		return nil, err
 	}
 	pr.bytesRead += 20
@@ -52,7 +51,7 @@ func (p *pcapReader) LinkType() uint32  { return p.linkType }
 func (p *pcapReader) BytesRead() uint64 { return p.bytesRead }
 
 func (p *pcapReader) Close() error {
-	if p.owned && p.closer != nil {
+	if p.closer != nil {
 		return p.closer.Close()
 	}
 	return nil
@@ -95,27 +94,21 @@ func (p *pcapReader) Next() (*Packet, error) {
 type pcapWriter struct {
 	w            io.Writer
 	closer       io.Closer
-	owned        bool
 	linkType     uint32
 	bytesWritten uint64
-	headerDone   bool
 }
 
-func newPCAPWriter(f *os.File, owned bool, linkType uint32) (*pcapWriter, error) {
-	pw := &pcapWriter{w: f, closer: f, owned: owned, linkType: linkType}
+func newPCAPWriter(w io.Writer, closer io.Closer, linkType uint32) (*pcapWriter, error) {
+	pw := &pcapWriter{w: w, closer: closer, linkType: linkType}
 	hdr := make([]byte, 24)
 	binary.LittleEndian.PutUint32(hdr[0:4], magicPCAPLE)
-	binary.LittleEndian.PutUint16(hdr[4:6], 2) // major
-	binary.LittleEndian.PutUint16(hdr[6:8], 4) // minor
+	binary.LittleEndian.PutUint16(hdr[4:6], 2)
+	binary.LittleEndian.PutUint16(hdr[6:8], 4)
 	binary.LittleEndian.PutUint32(hdr[16:20], 65535)
 	binary.LittleEndian.PutUint32(hdr[20:24], linkType)
-	n, err := f.Write(hdr)
+	n, err := w.Write(hdr)
 	pw.bytesWritten += uint64(n)
-	if err != nil {
-		return nil, err
-	}
-	pw.headerDone = true
-	return pw, nil
+	return pw, err
 }
 
 func (p *pcapWriter) BytesWritten() uint64 { return p.bytesWritten }
@@ -137,7 +130,7 @@ func (p *pcapWriter) Write(pkt *Packet) error {
 }
 
 func (p *pcapWriter) Close() error {
-	if p.owned && p.closer != nil {
+	if p.closer != nil {
 		return p.closer.Close()
 	}
 	return nil

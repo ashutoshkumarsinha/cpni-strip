@@ -61,25 +61,32 @@ const (
 	magicPCAPNG   = 0x0a0d0d0a
 )
 
-// OpenReader opens path ("-" = stdin) and detects format.
+// ReaderOptions configures capture input.
+type ReaderOptions struct {
+	ScanComments bool // redact CPNI in PCAPNG option comments
+}
+
+// OpenReader opens path ("-" = stdin) and detects format (and compression).
 func OpenReader(path string) (Reader, error) {
-	var (
-		f   *os.File
-		err error
-	)
-	if path == "-" {
-		f = os.Stdin
-	} else {
-		f, err = os.Open(path)
-		if err != nil {
-			return nil, err
-		}
+	return OpenReaderOpts(path, ReaderOptions{ScanComments: true})
+}
+
+// OpenReaderOpts opens a capture with options.
+func OpenReaderOpts(path string, opts ReaderOptions) (Reader, error) {
+	r, closer, owned, err := openMaybeCompressed(path)
+	if err != nil {
+		return nil, err
 	}
-	return openWithMagic(f, path != "-")
+	return openWithMagic(r, closer, owned, opts)
 }
 
 // OpenWriter creates an output writer matching the input format.
 func OpenWriter(path string, format Format, linkType uint32) (Writer, error) {
+	return OpenWriterOpts(path, WriteOptions{Format: format, LinkType: linkType})
+}
+
+// OpenWriterOpts creates a writer with compression / snaplen options.
+func OpenWriterOpts(path string, opts WriteOptions) (Writer, error) {
 	var (
 		f   *os.File
 		err error
@@ -92,35 +99,57 @@ func OpenWriter(path string, format Format, linkType uint32) (Writer, error) {
 			return nil, err
 		}
 	}
-	switch format {
+	owned := path != "-"
+	cw, ccloser, err := wrapCompressedWriter(f, opts.Compress)
+	if err != nil {
+		if owned {
+			_ = f.Close()
+		}
+		return nil, err
+	}
+	baseCloser := closerPair{ccloser, f, owned}
+
+	switch opts.Format {
 	case FormatPCAP:
-		return newPCAPWriter(f, path != "-", linkType)
+		return newPCAPWriter(cw, baseCloser, opts.LinkType)
 	case FormatPCAPNG:
-		return newPCAPNGWriter(f, path != "-", linkType)
+		return newPCAPNGWriter(cw, baseCloser, opts.LinkType, opts.Snaplen)
 	default:
-		_ = f.Close()
+		_ = baseCloser.Close()
 		return nil, fmt.Errorf("unsupported output format")
 	}
 }
 
-func openWithMagic(r *os.File, owned bool) (Reader, error) {
+type closerPair struct {
+	a     io.Closer
+	f     *os.File
+	owned bool
+}
+
+func (c closerPair) Close() error {
+	err := c.a.Close()
+	if c.owned && c.f != nil {
+		if e2 := c.f.Close(); err == nil {
+			err = e2
+		}
+	}
+	return err
+}
+
+func openWithMagic(r io.Reader, closer io.Closer, owned bool, opts ReaderOptions) (Reader, error) {
 	var magic [4]byte
 	if _, err := io.ReadFull(r, magic[:]); err != nil {
-		if owned {
-			_ = r.Close()
-		}
+		_ = closer.Close()
 		return nil, fmt.Errorf("read magic: %w", err)
 	}
 	m := binary.LittleEndian.Uint32(magic[:])
 	switch m {
 	case magicPCAPLE, magicPCAPNSLE, magicPCAPBE:
-		return newPCAPReader(r, magic, owned)
+		return newPCAPReader(r, closer, owned, magic)
 	case magicPCAPNG:
-		return newPCAPNGReader(r, magic, owned)
+		return newPCAPNGReader(r, closer, owned, magic, opts)
 	default:
-		if owned {
-			_ = r.Close()
-		}
+		_ = closer.Close()
 		return nil, fmt.Errorf("unrecognized capture magic 0x%08x", m)
 	}
 }
