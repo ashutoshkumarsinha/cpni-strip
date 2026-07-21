@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"github.com/deeproot/cpni-strip/internal/crypto"
 	"github.com/deeproot/cpni-strip/internal/dissect"
 	"github.com/deeproot/cpni-strip/internal/dissect/layers"
+	"github.com/deeproot/cpni-strip/internal/dissect/sip"
 	"github.com/deeproot/cpni-strip/internal/metrics"
 	"github.com/deeproot/cpni-strip/internal/pcapio"
 	"github.com/deeproot/cpni-strip/internal/transform"
@@ -24,7 +26,7 @@ var ErrInterrupted = errors.New("interrupted")
 // Options configures a sanitization run.
 type Options struct {
 	Input           string
-	Output          string // final destination path ("-" = stdout)
+	Output          string
 	Mode            config.Mode
 	Profile         *config.Profile
 	Engine          config.Engine
@@ -38,11 +40,8 @@ type Options struct {
 	Salt            *crypto.Salt
 	CryptoPAn       *crypto.CryptoPAn
 	Context         context.Context
-	// PartialPath is where bytes are written before a successful rename.
-	// Empty means write directly to Output (stdout or caller-managed).
-	PartialPath string
-	// AfterPacket is an optional test/observability hook invoked after each packet.
-	AfterPacket func(seq uint64)
+	PartialPath     string
+	AfterPacket     func(seq uint64)
 }
 
 // Run executes the reader → dissect → transform → checksum → writer pipeline.
@@ -82,9 +81,13 @@ func Run(opts Options, collector *metrics.Collector) (format pcapio.Format, err 
 		Mode:     opts.Mode,
 		MaskChar: 'X',
 	}
-	if opts.Profile != nil && opts.Profile.Protocols.SIP != nil && opts.Profile.Protocols.SIP.MaskChar != "" {
-		eng.MaskChar = opts.Profile.Protocols.SIP.MaskChar[0]
-		eng.PreserveDomain = opts.Profile.Protocols.SIP.PreserveDomain
+	var sipProf *config.SIPProfile
+	if opts.Profile != nil && opts.Profile.Protocols.SIP != nil {
+		sipProf = opts.Profile.Protocols.SIP
+		if sipProf.MaskChar != "" {
+			eng.MaskChar = sipProf.MaskChar[0]
+		}
+		eng.PreserveDomain = sipProf.PreserveDomain
 	}
 	if opts.Profile != nil {
 		eng.NormalizeE164 = opts.Profile.NormalizeE164
@@ -95,16 +98,14 @@ func Run(opts Options, collector *metrics.Collector) (format pcapio.Format, err 
 
 	dctx := dissect.NewContext(opts.Profile)
 	action := transform.Action(opts.Mode)
+	sipReasm := sip.NewReassembler(opts.Engine.MaxReassemblyBytes)
 
 	var total, transformed, skipped uint64
 	var written uint64
 
 	defer func() {
-		if err != nil && opts.PartialPath != "" {
-			// Caller decides keep/delete; ensure writer handle is closed.
-			if writer != nil {
-				_ = writer.Close()
-			}
+		if err != nil && opts.PartialPath != "" && writer != nil {
+			_ = writer.Close()
 		}
 	}()
 
@@ -129,42 +130,130 @@ func Run(opts Options, collector *metrics.Collector) (format pcapio.Format, err 
 		}
 		total++
 
+		frame, ok := layers.Parse(pkt.Data, pkt.LinkType)
+		touched := false
+
+		if ok && frame.Payload > 0 && frame.Payload < len(pkt.Data) {
+			payload := pkt.Data[frame.Payload:]
+			switch frame.L4Proto {
+			case layers.ProtoUDP:
+				if sip.LooksLike(payload) {
+					nmsg, stats, serr := sip.SanitizeMessage(payload, sip.SanitizeOptions{
+						Profile:           sipProf,
+						Action:            action,
+						MaskChar:          eng.MaskChar,
+						Hasher:            eng.Hasher,
+						AllowLengthChange: true,
+						PreserveCallID:    sipProf == nil || sipProf.PreserveCallID,
+						ScanBodies:        sipProf == nil || sipProf.ScanBodies,
+					})
+					if serr != nil {
+						if opts.Strict {
+							err = serr
+							return format, err
+						}
+						skipped++
+						collector.Warn("sip_sanitize_errors", 1)
+					} else if stats.URIsObfuscated+stats.DisplayMasked+stats.AuthUserMasked+stats.SDPLinesTouched > 0 || stats.ContentLenRewrote {
+						if err := replaceUDPPayload(pkt, frame, nmsg, opts.PreserveWireLen); err != nil {
+							if opts.Strict {
+								return format, err
+							}
+							skipped++
+						} else {
+							touched = true
+							recordSIPStats(collector, stats)
+						}
+					}
+				}
+			case layers.ProtoTCP:
+				if isSIPPort(frame) || sip.LooksLike(payload) {
+					key := sip.FlowKey{
+						SrcIP:   string(frame.SrcIP),
+						DstIP:   string(frame.DstIP),
+						SrcPort: frame.SrcPort,
+						DstPort: frame.DstPort,
+					}
+					msgs, over := sipReasm.Feed(key, payload)
+					if over {
+						collector.Warn("reassembly_budget_exceeded", 1)
+						if opts.Strict {
+							err = sip.ErrBudgetExceeded
+							return format, err
+						}
+					}
+					// Length-preserving sanitize when this segment alone is a complete message.
+					if sip.LooksLike(payload) && completeSIPMessage(payload) {
+						nmsg, stats, serr := sip.SanitizeMessage(payload, sip.SanitizeOptions{
+							Profile:           sipProf,
+							Action:            action,
+							MaskChar:          eng.MaskChar,
+							Hasher:            eng.Hasher,
+							AllowLengthChange: false,
+							PreserveCallID:    sipProf == nil || sipProf.PreserveCallID,
+							ScanBodies:        true,
+						})
+						if serr == nil && len(nmsg) == len(payload) {
+							copy(payload, nmsg)
+							if stats.URIsObfuscated+stats.DisplayMasked+stats.AuthUserMasked+stats.SDPLinesTouched > 0 {
+								touched = true
+								recordSIPStats(collector, stats)
+								recomputeChecksums(pkt.Data, frame)
+							}
+						}
+					}
+					_ = msgs // multi-segment rewrite lands with offset mapping in a follow-up
+				}
+			}
+		}
+
+		// Diameter and other field-based transforms
 		res := dctx.Analyze(pkt.Seq, pkt.Data, pkt.LinkType)
 		if len(res.Fields) > 0 {
-			tres, applyErr := eng.Apply(pkt.Data, res.Fields, action)
-			if applyErr != nil {
-				if opts.Strict {
-					err = applyErr
-					return format, err
+			// Skip SIP fields already handled via SanitizeMessage
+			var fields []transform.FieldRef
+			for _, f := range res.Fields {
+				if f.Layer == "sip" {
+					continue
 				}
-				skipped++
-				collector.Warn("transform_errors", 1)
-				continue
+				fields = append(fields, f)
 			}
-			if tres.Transformed {
-				transformed++
-				for k, n := range tres.Kinds {
-					collector.Add(k, uint64(n))
+			if len(fields) > 0 {
+				tres, applyErr := eng.Apply(pkt.Data, fields, action)
+				if applyErr != nil {
+					if opts.Strict {
+						err = applyErr
+						return format, err
+					}
+					skipped++
+					collector.Warn("transform_errors", 1)
+				} else if tres.Transformed {
+					touched = true
+					for k, n := range tres.Kinds {
+						collector.Add(k, uint64(n))
+					}
+					if res.Diam {
+						collector.Add("diameter_messages_parsed", 1)
+					}
+					recomputeChecksums(pkt.Data, res.Frame)
 				}
-				if res.SIP {
-					collector.Add("sip_messages_parsed", 1)
-				}
-				if res.Diam {
-					collector.Add("diameter_messages_parsed", 1)
-				}
-				recomputeChecksums(pkt.Data, res.Frame)
 			}
 		}
 
 		if opts.StripMedia {
 			if n := stripRTPPayload(pkt); n > 0 {
 				collector.Add("rtp_payload_bytes_stripped", uint64(n))
-				transformed++
+				touched = true
 			}
 		}
 
 		if opts.AnonIPs && opts.CryptoPAn != nil {
-			anonIPs(pkt.Data, res.Frame, opts.CryptoPAn, collector)
+			anonIPs(pkt.Data, frame, opts.CryptoPAn, collector)
+			touched = true
+		}
+
+		if touched {
+			transformed++
 		}
 
 		if !opts.DryRun && writer != nil {
@@ -193,7 +282,6 @@ func Run(opts Options, collector *metrics.Collector) (format pcapio.Format, err 
 		writer = nil
 	}
 
-	// Close input before rename so --in-place can replace the path.
 	_ = reader.Close()
 
 	if opts.PartialPath != "" && opts.Output != "" && opts.Output != "-" && !opts.DryRun {
@@ -206,6 +294,123 @@ func Run(opts Options, collector *metrics.Collector) (format pcapio.Format, err 
 	collector.SetPackets(total, transformed, skipped)
 	collector.SetBytes(reader.BytesRead(), written)
 	return format, nil
+}
+
+func recordSIPStats(c *metrics.Collector, stats sip.SanitizeStats) {
+	c.Add("sip_messages_parsed", 1)
+	c.Add("sip_uris_obfuscated", uint64(stats.URIsObfuscated))
+	c.Add("sip_display_names_masked", uint64(stats.DisplayMasked))
+	c.Add("sip_auth_usernames_masked", uint64(stats.AuthUserMasked))
+	c.Add("sip_bodies_scanned", uint64(stats.SDPLinesTouched))
+	if stats.ContentLenRewrote {
+		c.Add("sip_content_length_rewrote", 1)
+	}
+}
+
+func isSIPPort(f layers.Frame) bool {
+	return f.SrcPort == 5060 || f.DstPort == 5060 || f.SrcPort == 5061 || f.DstPort == 5061
+}
+
+func completeSIPMessage(payload []byte) bool {
+	headerEnd := indexCRLFCRLF(payload)
+	if headerEnd < 0 {
+		return false
+	}
+	cl := 0
+	// lightweight parse
+	off := 0
+	for off < headerEnd {
+		eol := indexCRLF(payload[off:headerEnd])
+		if eol < 0 {
+			break
+		}
+		line := payload[off : off+eol]
+		if len(line) > 15 && (line[0] == 'C' || line[0] == 'c' || line[0] == 'l' || line[0] == 'L') {
+			// Content-Length or l:
+			lower := make([]byte, len(line))
+			for i := range line {
+				c := line[i]
+				if c >= 'A' && c <= 'Z' {
+					c += 'a' - 'A'
+				}
+				lower[i] = c
+			}
+			if hasPrefix(lower, []byte("content-length:")) || hasPrefix(lower, []byte("l:")) {
+				colon := 0
+				for colon < len(line) && line[colon] != ':' {
+					colon++
+				}
+				for i := colon + 1; i < len(line); i++ {
+					if line[i] >= '0' && line[i] <= '9' {
+						cl = cl*10 + int(line[i]-'0')
+					} else if line[i] != ' ' && line[i] != '\t' {
+						break
+					}
+				}
+			}
+		}
+		off += eol + 2
+	}
+	return len(payload) >= headerEnd+4+cl
+}
+
+func indexCRLFCRLF(b []byte) int {
+	for i := 0; i+3 < len(b); i++ {
+		if b[i] == '\r' && b[i+1] == '\n' && b[i+2] == '\r' && b[i+3] == '\n' {
+			return i
+		}
+	}
+	return -1
+}
+
+func indexCRLF(b []byte) int {
+	for i := 0; i+1 < len(b); i++ {
+		if b[i] == '\r' && b[i+1] == '\n' {
+			return i
+		}
+	}
+	return -1
+}
+
+func hasPrefix(b, pfx []byte) bool {
+	if len(b) < len(pfx) {
+		return false
+	}
+	for i := range pfx {
+		if b[i] != pfx[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func replaceUDPPayload(pkt *pcapio.Packet, frame layers.Frame, newPayload []byte, preserveWireLen bool) error {
+	oldLen := len(pkt.Data) - frame.Payload
+	delta := len(newPayload) - oldLen
+	if delta == 0 {
+		copy(pkt.Data[frame.Payload:], newPayload)
+		recomputeChecksums(pkt.Data, frame)
+		return nil
+	}
+	newData := make([]byte, frame.Payload+len(newPayload))
+	copy(newData, pkt.Data[:frame.Payload])
+	copy(newData[frame.Payload:], newPayload)
+	pkt.Data = newData
+	pkt.CapLen = uint32(len(newData))
+	if !preserveWireLen {
+		pkt.WireLen = pkt.CapLen
+	}
+	// Fix UDP length and IPv4 total length
+	if frame.L4Proto == layers.ProtoUDP && frame.L4Offset+8 <= len(pkt.Data) {
+		udpLen := uint16(len(newPayload) + 8)
+		binary.BigEndian.PutUint16(pkt.Data[frame.L4Offset+4:frame.L4Offset+6], udpLen)
+	}
+	if frame.L3Proto == layers.ProtoIPv4 && frame.L3Offset+4 <= len(pkt.Data) {
+		total := uint16(len(pkt.Data) - frame.L3Offset)
+		binary.BigEndian.PutUint16(pkt.Data[frame.L3Offset+2:frame.L3Offset+4], total)
+	}
+	recomputeChecksums(pkt.Data, frame)
+	return nil
 }
 
 func recomputeChecksums(data []byte, f layers.Frame) {

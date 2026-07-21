@@ -13,7 +13,7 @@ var DefaultHeaders = []string{
 	"From", "To", "Contact",
 	"P-Asserted-Identity", "P-Preferred-Identity", "P-Called-Party-ID",
 	"Remote-Party-ID", "History-Info", "P-Served-User",
-	"Diversion", "P-Associated-URI",
+	"Diversion", "P-Associated-URI", "CC-Diversion",
 	"Authorization", "Proxy-Authorization",
 	"Identity",
 }
@@ -23,7 +23,7 @@ func LooksLike(payload []byte) bool {
 	if len(payload) < 7 {
 		return false
 	}
-	upper := bytes.ToUpper(payload[:min(32, len(payload))])
+	upper := bytes.ToUpper(payload[:min(48, len(payload))])
 	if bytes.HasPrefix(upper, []byte("SIP/2.0 ")) {
 		return true
 	}
@@ -61,45 +61,69 @@ func Dissect(packet []byte, payloadOff int, profile *config.SIPProfile) []transf
 	for _, h := range headers {
 		want[strings.ToLower(h)] = struct{}{}
 	}
-	if profile == nil || !profile.PreserveCallID {
-		// Call-ID only when explicitly not preserving — default preserve means skip.
-	}
 
 	var fields []transform.FieldRef
-	// Request-URI on first line: METHOD sip:user@host SIP/2.0
+
+	// Request-URI / status line
 	if lineEnd := bytes.Index(payload, []byte("\r\n")); lineEnd > 0 {
 		line := payload[:lineEnd]
-		fields = append(fields, uriUserinfoFields(packet, payloadOff, line, "sip.request_uri")...)
+		spans := FindURIUserinfos(line, "sip.request_uri")
+		fields = append(fields, SpansToFields(payloadOff, spans)...)
 	}
 
+	// Walk headers with unfolding support
 	off := 0
+	for off < len(payload) {
+		line, next, ok := readHeaderLine(payload, off)
+		if !ok {
+			break
+		}
+		if len(line) == 0 {
+			break // end of headers
+		}
+		name, valueOff, ok := splitHeaderOffsets(line)
+		if ok {
+			key := strings.ToLower(CompactExpand(name))
+			if _, hit := want[key]; hit {
+				abs := payloadOff + off
+				fields = append(fields, SpansToFields(abs, FindDisplayName(line, valueOff, "sip."+key+".display"))...)
+				fields = append(fields, SpansToFields(abs, FindURIUserinfos(line, "sip."+key))...)
+				if key == "authorization" || key == "proxy-authorization" {
+					fields = append(fields, SpansToFields(abs, FindDigestUsername(line, "sip.authorization.username"))...)
+				}
+			}
+		}
+		off = next
+	}
+	return fields
+}
+
+// readHeaderLine returns one logical header (unfolded), the next offset, and ok.
+func readHeaderLine(payload []byte, off int) (line []byte, next int, ok bool) {
+	if off >= len(payload) {
+		return nil, off, false
+	}
+	if off+1 < len(payload) && payload[off] == '\r' && payload[off+1] == '\n' {
+		return nil, off + 2, true // empty → end of headers
+	}
+	var buf bytes.Buffer
 	for off < len(payload) {
 		eol := bytes.Index(payload[off:], []byte("\r\n"))
 		if eol < 0 {
-			break
+			buf.Write(payload[off:])
+			return buf.Bytes(), len(payload), true
 		}
-		if eol == 0 {
-			// End of headers
-			break
-		}
-		line := payload[off : off+eol]
-		name, value, ok := splitHeader(line)
-		if ok {
-			key := strings.ToLower(compactExpand(name))
-			if _, hit := want[key]; hit {
-				abs := payloadOff + off
-				// Prefer userinfo within URI; also mask display name.
-				fields = append(fields, displayNameField(packet, abs, line, key)...)
-				fields = append(fields, uriUserinfoFields(packet, abs, line, "sip."+key)...)
-				if key == "authorization" || key == "proxy-authorization" {
-					fields = append(fields, digestUsernameField(packet, abs, line)...)
-				}
-				_ = value
-			}
-		}
+		buf.Write(payload[off : off+eol])
 		off += eol + 2
+		// Folded continuation: CRLF + WSP
+		if off < len(payload) && (payload[off] == ' ' || payload[off] == '\t') {
+			buf.WriteByte(' ')
+			off++ // skip one WSP; more WSP stay as part of value
+			continue
+		}
+		break
 	}
-	return fields
+	return buf.Bytes(), off, true
 }
 
 func splitHeader(line []byte) (name, value string, ok bool) {
@@ -110,115 +134,12 @@ func splitHeader(line []byte) (name, value string, ok bool) {
 	return strings.TrimSpace(string(line[:i])), strings.TrimSpace(string(line[i+1:])), true
 }
 
-func compactExpand(name string) string {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "f":
-		return "From"
-	case "t":
-		return "To"
-	case "m":
-		return "Contact"
-	case "i":
-		return "Call-ID"
-	case "v":
-		return "Via"
-	default:
-		return name
+func splitHeaderOffsets(line []byte) (name string, valueOff int, ok bool) {
+	i := bytes.IndexByte(line, ':')
+	if i <= 0 {
+		return "", 0, false
 	}
-}
-
-func uriUserinfoFields(packet []byte, lineAbs int, line []byte, kind string) []transform.FieldRef {
-	var out []transform.FieldRef
-	search := line
-	base := 0
-	for {
-		idx := bytes.Index(bytes.ToLower(search), []byte("sip:"))
-		tel := bytes.Index(bytes.ToLower(search), []byte("tel:"))
-		start := -1
-		schemeLen := 4
-		if idx >= 0 && (tel < 0 || idx <= tel) {
-			start = idx
-		} else if tel >= 0 {
-			start = tel
-			schemeLen = 4
-		}
-		if start < 0 {
-			break
-		}
-		uriStart := start + schemeLen
-		rest := search[uriStart:]
-		end := len(rest)
-		for i, c := range rest {
-			if c == '@' || c == '>' || c == ';' || c == ' ' || c == '\t' || c == ',' {
-				end = i
-				break
-			}
-		}
-		// userinfo is up to @ ; for tel: whole number until delimiter
-		userLen := end
-		at := bytes.IndexByte(rest[:end], '@')
-		if at >= 0 {
-			userLen = at
-		}
-		if userLen > 0 {
-			absOff := lineAbs + base + uriStart
-			out = append(out, transform.FieldRef{
-				Layer:    "sip",
-				Offset:   absOff,
-				Len:      userLen,
-				Encoding: transform.EncodingSIPURI,
-				Kind:     kind + ".userinfo",
-			})
-		}
-		next := start + schemeLen + end
-		if next >= len(search) {
-			break
-		}
-		base += next
-		search = search[next:]
-	}
-	_ = packet
-	return out
-}
-
-func displayNameField(packet []byte, lineAbs int, line []byte, header string) []transform.FieldRef {
-	// "Display" <sip:...>
-	if len(line) == 0 || line[0] != '"' {
-		return nil
-	}
-	end := bytes.IndexByte(line[1:], '"')
-	if end < 0 {
-		return nil
-	}
-	return []transform.FieldRef{{
-		Layer:    "sip",
-		Offset:   lineAbs + 1,
-		Len:      end,
-		Encoding: transform.EncodingUTF8,
-		Kind:     "sip." + header + ".display",
-	}}
-}
-
-func digestUsernameField(packet []byte, lineAbs int, line []byte) []transform.FieldRef {
-	lower := bytes.ToLower(line)
-	key := []byte("username=\"")
-	idx := bytes.Index(lower, key)
-	if idx < 0 {
-		return nil
-	}
-	start := idx + len(key)
-	rest := line[start:]
-	end := bytes.IndexByte(rest, '"')
-	if end <= 0 {
-		return nil
-	}
-	return []transform.FieldRef{{
-		Layer:    "sip",
-		Offset:   lineAbs + start,
-		Len:      end,
-		Encoding: transform.EncodingUTF8,
-		Kind:     "sip.authorization.username",
-	}}
+	return strings.TrimSpace(string(line[:i])), i + 1, true
 }
 
 func min(a, b int) int {

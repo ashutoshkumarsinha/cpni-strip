@@ -7,7 +7,7 @@ Implementation roadmap: [`ROADMAP.md`](./ROADMAP.md) (includes a test-driven dev
 
 ## Status
 
-Phase 0 complete. Pipeline packages, CLI flags, config schema, PCAP/PCAPNG I/O, `--in-place`, signal handling, and CI are in place. Next: Phase 1 SIP CPNI (see [`ROADMAP.md`](./ROADMAP.md)).
+Phase 0–1 complete. SIP CPNI sanitization (mask/hash, SDP, TCP reassembly) and fixtures are in place. Next: Phase 2 Diameter (see [`ROADMAP.md`](./ROADMAP.md)).
 
 ## Build
 

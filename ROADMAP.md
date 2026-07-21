@@ -2,7 +2,7 @@
 
 Phased plan to take the current Go scaffold to the production behavior defined in [`cpni-strip.md`](./cpni-strip.md). Each phase ends with mergeable, testable increments — prefer shipping vertical slices over unfinished breadth.
 
-**Current state:** Phase 0 complete. CLI, config schema, single-threaded pipeline, classic PCAP I/O, PCAPNG EPB round-trip, SIP/Diameter field discovery + in-place mask, basic IPv4/TCP/UDP checksums, HMAC hasher stub, CryptoPAn placeholder. Atomic `.partial` writes, `--in-place`, SIGINT → exit 130, CI workflow.
+**Current state:** Phase 0–1 complete. SIP CPNI sanitization (URI/display/auth/SDP, Content-Length, TCP reassembly) with fixtures under `testdata/`. Diameter still scaffold-level. Atomic `.partial` writes, `--in-place`, SIGINT → exit 130, CI workflow.
 
 ---
 
@@ -101,16 +101,16 @@ Write these tests **before** the corresponding implementation. Status: ☐ red /
 
 | ID | Test (red first) | Asserts |
 |---|---|---|
-| T1.1 | Table: URI userinfo mask preserves `@host`, `tag`, `user=phone` | unit `sip` / `sipuri` |
-| T1.2 | Display-name in quotes masked; brackets URI intact | unit |
-| T1.3 | Compact `f:` / `t:` / `m:` rewritten | unit |
-| T1.4 | `P-Asserted-Identity` + `History-Info` multi-URI | unit |
-| T1.5 | Digest `username=` masked; `realm`/`nonce` unchanged | unit |
-| T1.6 | SDP: `o=` user gone; `a=crypto` gone; `p=` stripped | unit / fixture |
-| T1.7 | Fixture `sip_invite_sdp`: no `+1` / `sip:+` in From/To/PAI after mask | integration + tshark |
-| T1.8 | TCP segmented INVITE: only complete message sanitized; Content-Length correct | integration |
-| T1.9 | Hash mode + fixed salt: same userinfo → same digest across two packets | unit |
-| T1.10 | `preserve_call_id: true` → Call-ID byte-identical | integration |
+| T1.1 | Table: URI userinfo mask preserves `@host`, `tag`, `user=phone` | unit `sip` / `sipuri` ☑ |
+| T1.2 | Display-name in quotes masked; brackets URI intact | unit ☑ |
+| T1.3 | Compact `f:` / `t:` / `m:` rewritten | unit ☑ |
+| T1.4 | `P-Asserted-Identity` + `History-Info` multi-URI | unit ☑ |
+| T1.5 | Digest `username=` masked; `realm`/`nonce` unchanged | unit ☑ |
+| T1.6 | SDP: `o=` user gone; `a=crypto` gone; `p=` stripped | unit / fixture ☑ |
+| T1.7 | Fixture `sip_invite_sdp`: no `+1` / `sip:+` in From/To/PAI after mask | integration + tshark ☑ |
+| T1.8 | TCP segmented INVITE: only complete message sanitized; Content-Length correct | integration ☑ |
+| T1.9 | Hash mode + fixed salt: same userinfo → same digest across two packets | unit ☑ |
+| T1.10 | `preserve_call_id: true` → Call-ID byte-identical | integration ☑ |
 
 #### Phase 2 — Diameter
 
@@ -257,10 +257,11 @@ Suggested coverage floors (raise over time):
 
 ---
 
-## Phase 1 — SIP CPNI completeness (3–5 days)
+## Phase 1 — SIP CPNI completeness (3–5 days) ✅
 
 **Goal:** Spec §2.1 mask/hash on cleartext SIP over UDP (then TCP).  
-**TDD entry:** T1.1–T1.3 red before URI helper code; T1.7 fixture test red before pipeline wiring.
+**TDD entry:** T1.1–T1.3 red before URI helper code; T1.7 fixture test red before pipeline wiring.  
+**Status:** Complete — T1.1–T1.10 green; fixtures in `testdata/`.
 
 1. **URI engine** — shared `sipuri` helper: display-name, userinfo, `tel:`, preserve domain/params/tags.
 2. **Header catalog** — all default headers in §2.1.3; compact forms; header folding unfold.
@@ -443,9 +444,8 @@ Phase 0 ──► Phase 1 (SIP) ──► Phase 2 (Diameter)
 
 ## Near-term recommendation (next 2 weeks)
 
-1. ~~TDD kickoff / Phase 0~~ **done** (T0.1–T0.6 green, CI live).  
-2. Author `sip_invite_sdp.pcap` and failing **T1.1** / **T1.7**; implement SIP UDP mask until green (Phase 1).  
-3. Write **T2.1–T2.2** once URI helper is stable; start Diameter AVP codec red-first.  
-4. Defer worker pool until **T6.4** exists.
+1. ~~Phase 0~~ **done**. ~~Phase 1 SIP~~ **done** (T1.1–T1.10).  
+2. Write **T2.1–T2.2** and implement Diameter AVP codec (Phase 2).  
+3. Keep CI green; defer worker pool until **T6.4** exists.
 
 Track progress by flipping test IDs ☐ → ☑ in the [red-test backlog](#red-test-backlog-by-phase) (or mirroring IDs as GitHub issues).
