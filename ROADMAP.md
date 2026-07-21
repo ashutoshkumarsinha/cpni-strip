@@ -2,7 +2,7 @@
 
 Phased plan to take the current Go scaffold to the production behavior defined in [`cpni-strip.md`](./cpni-strip.md). Each phase ends with mergeable, testable increments — prefer shipping vertical slices over unfinished breadth.
 
-**Current state:** Phase 0–1 complete. SIP CPNI sanitization (URI/display/auth/SDP, Content-Length, TCP reassembly) with fixtures under `testdata/`. Diameter still scaffold-level. Atomic `.partial` writes, `--in-place`, SIGINT → exit 130, CI workflow.
+**Current state:** Phase 0–2 complete. SIP + Diameter CPNI sanitization with fixtures. Next: Phase 3 capture I/O (PCAPNG DSB/NRB, compression).
 
 ---
 
@@ -116,14 +116,14 @@ Write these tests **before** the corresponding implementation. Status: ☐ red /
 
 | ID | Test (red first) | Asserts |
 |---|---|---|
-| T2.1 | Parse AVP with Vendor flag + padding | unit `diameter` |
-| T2.2 | Grouped Subscription-Id → child Data masked | unit |
-| T2.3 | MSISDN TBCD nibbles → `0xF` fill; odd filler preserved | unit |
-| T2.4 | User-Name NAI: local-part masked, realm preserved | unit |
-| T2.5 | CK/IK/SIP-Authorization always zeroed even in mask profile | unit |
-| T2.6 | Hop-by-Hop / End-to-End IDs unchanged | unit |
-| T2.7 | Fixture Cx UAR/UAA: no cleartext IMPU/MSISDN; Message Length valid | integration + tshark |
-| T2.8 | `allow_length_change: true` strip rewrites parent lengths | unit |
+| T2.1 | Parse AVP with Vendor flag + padding | unit `diameter` ☑ |
+| T2.2 | Grouped Subscription-Id → child Data masked | unit ☑ |
+| T2.3 | MSISDN TBCD nibbles → `0xF` fill; odd filler preserved | unit ☑ |
+| T2.4 | User-Name NAI: local-part masked, realm preserved | unit ☑ |
+| T2.5 | CK/IK/SIP-Authorization always zeroed even in mask profile | unit ☑ |
+| T2.6 | Hop-by-Hop / End-to-End IDs unchanged | unit ☑ |
+| T2.7 | Fixture Cx UAR/UAA: no cleartext IMPU/MSISDN; Message Length valid | integration + tshark ☑ |
+| T2.8 | `allow_length_change: true` strip rewrites parent lengths | unit ☑ |
 
 #### Phase 3 — Capture I/O
 
@@ -276,10 +276,11 @@ Suggested coverage floors (raise over time):
 
 ---
 
-## Phase 2 — Diameter CPNI completeness (3–5 days)
+## Phase 2 — Diameter CPNI completeness (3–5 days) ✅
 
 **Goal:** Spec §2.1a recursive AVP walk on TCP/SCTP port 3868.  
-**TDD entry:** T2.1–T2.2 red before AVP codec; T2.7 red before declaring phase done.
+**TDD entry:** T2.1–T2.2 red before AVP codec; T2.7 red before declaring phase done.  
+**Status:** Complete — T2.1–T2.8 green; fixtures in `testdata/`.
 
 1. **AVP codec** — flags, vendor-id, 32-bit padding, Grouped recursion.
 2. **Catalog** — User-Name, Subscription-Id/Data, Public-Identity, MSISDN (TBCD), S6a Subscription-Data, Terminal-Information.
@@ -444,8 +445,8 @@ Phase 0 ──► Phase 1 (SIP) ──► Phase 2 (Diameter)
 
 ## Near-term recommendation (next 2 weeks)
 
-1. ~~Phase 0~~ **done**. ~~Phase 1 SIP~~ **done** (T1.1–T1.10).  
-2. Write **T2.1–T2.2** and implement Diameter AVP codec (Phase 2).  
-3. Keep CI green; defer worker pool until **T6.4** exists.
+1. ~~Phases 0–2~~ **done** (SIP + Diameter).  
+2. Phase 3: PCAPNG DSB/NRB, compression, linktypes (T3.1+).  
+3. Defer worker pool until **T6.4** exists.
 
 Track progress by flipping test IDs ☐ → ☑ in the [red-test backlog](#red-test-backlog-by-phase) (or mirroring IDs as GitHub issues).

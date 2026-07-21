@@ -13,6 +13,7 @@ import (
 	"github.com/deeproot/cpni-strip/internal/config"
 	"github.com/deeproot/cpni-strip/internal/crypto"
 	"github.com/deeproot/cpni-strip/internal/dissect"
+	"github.com/deeproot/cpni-strip/internal/dissect/diameter"
 	"github.com/deeproot/cpni-strip/internal/dissect/layers"
 	"github.com/deeproot/cpni-strip/internal/dissect/sip"
 	"github.com/deeproot/cpni-strip/internal/metrics"
@@ -82,12 +83,19 @@ func Run(opts Options, collector *metrics.Collector) (format pcapio.Format, err 
 		MaskChar: 'X',
 	}
 	var sipProf *config.SIPProfile
+	var diamProf *config.DiameterProfile
 	if opts.Profile != nil && opts.Profile.Protocols.SIP != nil {
 		sipProf = opts.Profile.Protocols.SIP
 		if sipProf.MaskChar != "" {
 			eng.MaskChar = sipProf.MaskChar[0]
 		}
 		eng.PreserveDomain = sipProf.PreserveDomain
+	}
+	if opts.Profile != nil && opts.Profile.Protocols.Diameter != nil {
+		diamProf = opts.Profile.Protocols.Diameter
+		if diamProf.MaskChar != "" && eng.MaskChar == 'X' {
+			eng.MaskChar = diamProf.MaskChar[0]
+		}
 	}
 	if opts.Profile != nil {
 		eng.NormalizeE164 = opts.Profile.NormalizeE164
@@ -182,7 +190,6 @@ func Run(opts Options, collector *metrics.Collector) (format pcapio.Format, err 
 							return format, err
 						}
 					}
-					// Length-preserving sanitize when this segment alone is a complete message.
 					if sip.LooksLike(payload) && completeSIPMessage(payload) {
 						nmsg, stats, serr := sip.SanitizeMessage(payload, sip.SanitizeOptions{
 							Profile:           sipProf,
@@ -202,18 +209,57 @@ func Run(opts Options, collector *metrics.Collector) (format pcapio.Format, err 
 							}
 						}
 					}
-					_ = msgs // multi-segment rewrite lands with offset mapping in a follow-up
+					_ = msgs
+				}
+				if isDiameterPort(frame) || diameter.LooksLike(payload) {
+					if diameter.LooksLike(payload) {
+						msgLen := int(payload[1])<<16 | int(payload[2])<<8 | int(payload[3])
+						if msgLen > 0 && msgLen <= len(payload) {
+							nmsg, stats, serr := diameter.SanitizeMessage(pkt.Data, frame.Payload, diameter.SanitizeOptions{
+								Profile:  diamProf,
+								Action:   action,
+								MaskChar: eng.MaskChar,
+								Hasher:   eng.Hasher,
+							})
+							if serr != nil {
+								if opts.Strict {
+									err = serr
+									return format, err
+								}
+								skipped++
+								collector.Warn("diameter_sanitize_errors", 1)
+							} else if stats.AVPsMasked+stats.AVPsStripped+stats.AuthVectorsZeroed > 0 || stats.LengthRewrote {
+								if stats.LengthRewrote && len(nmsg) != len(pkt.Data) {
+									if rerr := replaceTCPPayload(pkt, frame, nmsg[frame.Payload:], opts.PreserveWireLen); rerr != nil {
+										if opts.Strict {
+											return format, rerr
+										}
+										skipped++
+									} else {
+										touched = true
+										recordDiamStats(collector, stats)
+										frame, _ = layers.Parse(pkt.Data, pkt.LinkType)
+										recomputeChecksums(pkt.Data, frame)
+									}
+								} else {
+									copy(pkt.Data, nmsg[:len(pkt.Data)])
+									touched = true
+									recordDiamStats(collector, stats)
+									recomputeChecksums(pkt.Data, frame)
+								}
+							}
+						}
+					}
 				}
 			}
 		}
 
-		// Diameter and other field-based transforms
+		// Remaining non-SIP/non-Diameter field transforms (future protocols).
 		res := dctx.Analyze(pkt.Seq, pkt.Data, pkt.LinkType)
 		if len(res.Fields) > 0 {
-			// Skip SIP fields already handled via SanitizeMessage
 			var fields []transform.FieldRef
 			for _, f := range res.Fields {
-				if f.Layer == "sip" {
+				if f.Layer == "sip" || f.Layer == "diameter" {
 					continue
 				}
 				fields = append(fields, f)
@@ -307,8 +353,20 @@ func recordSIPStats(c *metrics.Collector, stats sip.SanitizeStats) {
 	}
 }
 
+func recordDiamStats(c *metrics.Collector, stats diameter.SanitizeStats) {
+	c.Add("diameter_messages_parsed", 1)
+	c.Add("diameter_avps_masked", uint64(stats.AVPsMasked))
+	c.Add("diameter_avps_stripped", uint64(stats.AVPsStripped))
+	c.Add("diameter_auth_vectors_zeroed", uint64(stats.AuthVectorsZeroed))
+	c.Add("diameter_grouped_walks", uint64(stats.GroupedWalks))
+}
+
 func isSIPPort(f layers.Frame) bool {
 	return f.SrcPort == 5060 || f.DstPort == 5060 || f.SrcPort == 5061 || f.DstPort == 5061
+}
+
+func isDiameterPort(f layers.Frame) bool {
+	return f.SrcPort == 3868 || f.DstPort == 3868
 }
 
 func completeSIPMessage(payload []byte) bool {
@@ -400,10 +458,26 @@ func replaceUDPPayload(pkt *pcapio.Packet, frame layers.Frame, newPayload []byte
 	if !preserveWireLen {
 		pkt.WireLen = pkt.CapLen
 	}
-	// Fix UDP length and IPv4 total length
 	if frame.L4Proto == layers.ProtoUDP && frame.L4Offset+8 <= len(pkt.Data) {
 		udpLen := uint16(len(newPayload) + 8)
 		binary.BigEndian.PutUint16(pkt.Data[frame.L4Offset+4:frame.L4Offset+6], udpLen)
+	}
+	if frame.L3Proto == layers.ProtoIPv4 && frame.L3Offset+4 <= len(pkt.Data) {
+		total := uint16(len(pkt.Data) - frame.L3Offset)
+		binary.BigEndian.PutUint16(pkt.Data[frame.L3Offset+2:frame.L3Offset+4], total)
+	}
+	recomputeChecksums(pkt.Data, frame)
+	return nil
+}
+
+func replaceTCPPayload(pkt *pcapio.Packet, frame layers.Frame, newPayload []byte, preserveWireLen bool) error {
+	newData := make([]byte, frame.Payload+len(newPayload))
+	copy(newData, pkt.Data[:frame.Payload])
+	copy(newData[frame.Payload:], newPayload)
+	pkt.Data = newData
+	pkt.CapLen = uint32(len(newData))
+	if !preserveWireLen {
+		pkt.WireLen = pkt.CapLen
 	}
 	if frame.L3Proto == layers.ProtoIPv4 && frame.L3Offset+4 <= len(pkt.Data) {
 		total := uint16(len(pkt.Data) - frame.L3Offset)
