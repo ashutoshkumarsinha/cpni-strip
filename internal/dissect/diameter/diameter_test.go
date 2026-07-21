@@ -60,7 +60,7 @@ func makeDiameterUserName(data []byte) []byte {
 	msg[4] = 0x80
 	msg[5] = 0
 	msg[6] = 1
-	msg[7] = 16 // 272
+	msg[7] = 16                              // 272
 	binary.BigEndian.PutUint32(msg[8:12], 0) // app id
 	binary.BigEndian.PutUint32(msg[12:16], 1)
 	binary.BigEndian.PutUint32(msg[16:20], 1)

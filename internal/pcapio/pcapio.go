@@ -55,10 +55,10 @@ type Writer interface {
 }
 
 const (
-	magicPCAPLE    = 0xa1b2c3d4
-	magicPCAPBE    = 0xd4c3b2a1
-	magicPCAPNSLE  = 0xa1b23c4d
-	magicPCAPNG    = 0x0a0d0d0a
+	magicPCAPLE   = 0xa1b2c3d4
+	magicPCAPBE   = 0xd4c3b2a1
+	magicPCAPNSLE = 0xa1b23c4d
+	magicPCAPNG   = 0x0a0d0d0a
 )
 
 // OpenReader opens path ("-" = stdin) and detects format.

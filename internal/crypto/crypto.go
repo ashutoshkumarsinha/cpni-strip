@@ -109,7 +109,7 @@ func digestToTBCD(sum []byte, wantLen int) []byte {
 // CryptoPAn is a placeholder for prefix-preserving IP anonymization.
 // Full implementation will follow the CryptoPAn bit-flip construction.
 type CryptoPAn struct {
-	Key    []byte
+	Key      []byte
 	Preserve []string // CIDRs passed through
 }
 

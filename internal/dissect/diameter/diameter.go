@@ -10,36 +10,36 @@ import (
 
 // IETF / 3GPP AVP codes in default CPNI scope (§2.1a.2).
 const (
-	AVPUserName            = 1
-	AVPCalledStationId     = 30
-	AVPCallingStationId    = 31
-	AVPSubscriptionId      = 443
-	AVPSubscriptionIdData  = 444
-	AVPSubscriptionIdType  = 450
-	AVPPublicIdentity      = 601
-	AVPMSISDN              = 701
-	AVPUserIdentity        = 700
-	Vendor3GPP             = 10415
+	AVPUserName           = 1
+	AVPCalledStationId    = 30
+	AVPCallingStationId   = 31
+	AVPSubscriptionId     = 443
+	AVPSubscriptionIdData = 444
+	AVPSubscriptionIdType = 450
+	AVPPublicIdentity     = 601
+	AVPMSISDN             = 701
+	AVPUserIdentity       = 700
+	Vendor3GPP            = 10415
 )
 
 // DefaultAVPNames maps config names to codes.
 var DefaultAVPNames = map[string]uint32{
-	"user-name":                   AVPUserName,
-	"called-station-id":           AVPCalledStationId,
-	"calling-station-id":          AVPCallingStationId,
-	"subscription-id":             AVPSubscriptionId,
-	"subscription-id-data":        AVPSubscriptionIdData,
-	"public-identity":             AVPPublicIdentity,
-	"msisdn":                      AVPMSISDN,
-	"user-identity":               AVPUserIdentity,
-	"wildcarded-public-identity":  634,
-	"wildcarded-impu":             636,
-	"sip-auth-data-item":          612,
-	"subscription-data":           1400,
-	"terminal-information":        1401,
-	"confidentiality-key":         625,
-	"integrity-key":               626,
-	"sip-authorization":           608,
+	"user-name":                  AVPUserName,
+	"called-station-id":          AVPCalledStationId,
+	"calling-station-id":         AVPCallingStationId,
+	"subscription-id":            AVPSubscriptionId,
+	"subscription-id-data":       AVPSubscriptionIdData,
+	"public-identity":            AVPPublicIdentity,
+	"msisdn":                     AVPMSISDN,
+	"user-identity":              AVPUserIdentity,
+	"wildcarded-public-identity": 634,
+	"wildcarded-impu":            636,
+	"sip-auth-data-item":         612,
+	"subscription-data":          1400,
+	"terminal-information":       1401,
+	"confidentiality-key":        625,
+	"integrity-key":              626,
+	"sip-authorization":          608,
 }
 
 // LooksLike reports whether payload looks like a Diameter message (version=1).
@@ -97,7 +97,7 @@ func defaultWantCodes() map[uint32]struct{} {
 		AVPPublicIdentity:     {},
 		AVPMSISDN:             {},
 		AVPUserIdentity:       {},
-		634: {}, 636: {}, 612: {}, 1400: {}, 1401: {},
+		634:                   {}, 636: {}, 612: {}, 1400: {}, 1401: {},
 		625: {}, 626: {}, 608: {},
 	}
 }

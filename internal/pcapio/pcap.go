@@ -47,8 +47,8 @@ func newPCAPReader(f *os.File, magic [4]byte, owned bool) (*pcapReader, error) {
 	return pr, nil
 }
 
-func (p *pcapReader) Format() Format   { return FormatPCAP }
-func (p *pcapReader) LinkType() uint32 { return p.linkType }
+func (p *pcapReader) Format() Format    { return FormatPCAP }
+func (p *pcapReader) LinkType() uint32  { return p.linkType }
 func (p *pcapReader) BytesRead() uint64 { return p.bytesRead }
 
 func (p *pcapReader) Close() error {
@@ -105,8 +105,8 @@ func newPCAPWriter(f *os.File, owned bool, linkType uint32) (*pcapWriter, error)
 	pw := &pcapWriter{w: f, closer: f, owned: owned, linkType: linkType}
 	hdr := make([]byte, 24)
 	binary.LittleEndian.PutUint32(hdr[0:4], magicPCAPLE)
-	binary.LittleEndian.PutUint16(hdr[4:6], 2)  // major
-	binary.LittleEndian.PutUint16(hdr[6:8], 4)  // minor
+	binary.LittleEndian.PutUint16(hdr[4:6], 2) // major
+	binary.LittleEndian.PutUint16(hdr[6:8], 4) // minor
 	binary.LittleEndian.PutUint32(hdr[16:20], 65535)
 	binary.LittleEndian.PutUint32(hdr[20:24], linkType)
 	n, err := f.Write(hdr)

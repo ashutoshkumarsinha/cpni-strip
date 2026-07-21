@@ -8,23 +8,23 @@ import (
 
 // Report is the compliance audit payload emitted on stderr (§6.2).
 type Report struct {
-	Timestamp           string            `json:"timestamp"`
-	ToolVersion         string            `json:"tool_version"`
-	Status              string            `json:"status"`
-	Input               PathInfo          `json:"input"`
-	Output              PathInfo          `json:"output"`
-	Profile             string            `json:"profile,omitempty"`
-	Mode                string            `json:"mode"`
-	Metrics             Counters          `json:"metrics"`
-	ExecutionDurationMs int64             `json:"execution_duration_ms"`
-	ThroughputPPS       float64           `json:"throughput_pps,omitempty"`
-	SaltFingerprint     string            `json:"salt_fingerprint,omitempty"`
+	Timestamp           string   `json:"timestamp"`
+	ToolVersion         string   `json:"tool_version"`
+	Status              string   `json:"status"`
+	Input               PathInfo `json:"input"`
+	Output              PathInfo `json:"output"`
+	Profile             string   `json:"profile,omitempty"`
+	Mode                string   `json:"mode"`
+	Metrics             Counters `json:"metrics"`
+	ExecutionDurationMs int64    `json:"execution_duration_ms"`
+	ThroughputPPS       float64  `json:"throughput_pps,omitempty"`
+	SaltFingerprint     string   `json:"salt_fingerprint,omitempty"`
 }
 
 type PathInfo struct {
-	Path     string `json:"path"`
-	Format   string `json:"format,omitempty"`
-	Packets  uint64 `json:"packets,omitempty"`
+	Path    string `json:"path"`
+	Format  string `json:"format,omitempty"`
+	Packets uint64 `json:"packets,omitempty"`
 }
 
 type Counters struct {

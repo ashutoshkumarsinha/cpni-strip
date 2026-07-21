@@ -2,7 +2,7 @@
 
 Phased plan to take the current Go scaffold to the production behavior defined in [`cpni-strip.md`](./cpni-strip.md). Each phase ends with mergeable, testable increments — prefer shipping vertical slices over unfinished breadth.
 
-**Current state:** CLI, config schema, single-threaded pipeline, classic PCAP I/O, minimal PCAPNG, SIP/Diameter field discovery + in-place mask, basic IPv4/TCP/UDP checksums, HMAC hasher stub, CryptoPAn placeholder.
+**Current state:** Phase 0 complete. CLI, config schema, single-threaded pipeline, classic PCAP I/O, PCAPNG EPB round-trip, SIP/Diameter field discovery + in-place mask, basic IPv4/TCP/UDP checksums, HMAC hasher stub, CryptoPAn placeholder. Atomic `.partial` writes, `--in-place`, SIGINT → exit 130, CI workflow.
 
 ---
 
@@ -90,12 +90,12 @@ Write these tests **before** the corresponding implementation. Status: ☐ red /
 
 | ID | Test (red first) | Package |
 |---|---|---|
-| T0.1 | Round-trip minimal PCAPNG EPB → bytes reopenable; CapLen preserved | `pcapio` |
-| T0.2 | Unknown magic → exit code `3` | `cli` |
-| T0.3 | Missing `--input` → exit code `1` | `cli` |
-| T0.4 | Invalid `--mode` / bad YAML version → exit code `2` | `cli`, `config` |
-| T0.5 | Writing to same path as input without `--in-place` → error | `cli` |
-| T0.6 | SIGINT during write → exit `130`, output file absent (or `.partial` removed) | `cli` |
+| T0.1 | Round-trip minimal PCAPNG EPB → bytes reopenable; CapLen preserved | `pcapio` ☑ |
+| T0.2 | Unknown magic → exit code `3` | `cli` ☑ |
+| T0.3 | Missing `--input` → exit code `1` | `cli` ☑ |
+| T0.4 | Invalid `--mode` / bad YAML version → exit code `2` | `cli`, `config` ☑ |
+| T0.5 | Writing to same path as input without `--in-place` → error | `cli` ☑ |
+| T0.6 | SIGINT / cancel during write → exit `130`, output file absent (or `.partial` removed) | `cli` ☑ |
 
 #### Phase 1 — SIP
 
@@ -239,10 +239,11 @@ Suggested coverage floors (raise over time):
 
 ---
 
-## Phase 0 — Hardening the scaffold (1–2 days)
+## Phase 0 — Hardening the scaffold (1–2 days) ✅
 
 **Goal:** Reliable developer loop and capture round-trips.  
-**TDD entry:** land `internal/testutil` + failing T0.1–T0.4 before fixes.
+**TDD entry:** land `internal/testutil` + failing T0.1–T0.4 before fixes.  
+**Status:** Complete — T0.1–T0.6 green; CI workflow added.
 
 | Work item | Package | Done when |
 |---|---|---|
@@ -442,9 +443,9 @@ Phase 0 ──► Phase 1 (SIP) ──► Phase 2 (Diameter)
 
 ## Near-term recommendation (next 2 weeks)
 
-1. **TDD kickoff:** add `internal/testutil`, write failing **T0.1–T0.4** and **T1.1**, then make them green (Phase 0 + URI unit).  
-2. Author `sip_invite_sdp.pcap` and failing **T1.7**; implement SIP UDP mask until green.  
+1. ~~TDD kickoff / Phase 0~~ **done** (T0.1–T0.6 green, CI live).  
+2. Author `sip_invite_sdp.pcap` and failing **T1.1** / **T1.7**; implement SIP UDP mask until green (Phase 1).  
 3. Write **T2.1–T2.2** once URI helper is stable; start Diameter AVP codec red-first.  
-4. Wire CI unit + (optional) tshark job; defer worker pool until **T6.4** exists.
+4. Defer worker pool until **T6.4** exists.
 
 Track progress by flipping test IDs ☐ → ☑ in the [red-test backlog](#red-test-backlog-by-phase) (or mirroring IDs as GitHub issues).

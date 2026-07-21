@@ -1,9 +1,11 @@
 package pipeline
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"runtime"
 
 	"github.com/deeproot/cpni-strip/internal/checksum"
@@ -16,46 +18,65 @@ import (
 	"github.com/deeproot/cpni-strip/internal/transform"
 )
 
+// ErrInterrupted is returned when the run context is cancelled.
+var ErrInterrupted = errors.New("interrupted")
+
 // Options configures a sanitization run.
 type Options struct {
-	Input       string
-	Output      string
-	Mode        config.Mode
-	Profile     *config.Profile
-	Engine      config.Engine
-	StripMedia  bool
-	AnonIPs     bool
-	AnonMACs    bool
-	PreserveOUI bool
+	Input           string
+	Output          string // final destination path ("-" = stdout)
+	Mode            config.Mode
+	Profile         *config.Profile
+	Engine          config.Engine
+	StripMedia      bool
+	AnonIPs         bool
+	AnonMACs        bool
+	PreserveOUI     bool
 	PreserveWireLen bool
-	Strict      bool
-	DryRun      bool
-	Salt        *crypto.Salt
-	CryptoPAn   *crypto.CryptoPAn
+	Strict          bool
+	DryRun          bool
+	Salt            *crypto.Salt
+	CryptoPAn       *crypto.CryptoPAn
+	Context         context.Context
+	// PartialPath is where bytes are written before a successful rename.
+	// Empty means write directly to Output (stdout or caller-managed).
+	PartialPath string
+	// AfterPacket is an optional test/observability hook invoked after each packet.
+	AfterPacket func(seq uint64)
 }
 
 // Run executes the reader → dissect → transform → checksum → writer pipeline.
-func Run(opts Options, collector *metrics.Collector) (pcapio.Format, error) {
+func Run(opts Options, collector *metrics.Collector) (format pcapio.Format, err error) {
+	ctx := opts.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
 	reader, err := pcapio.OpenReader(opts.Input)
 	if err != nil {
 		return pcapio.FormatUnknown, err
 	}
-	defer reader.Close()
+	format = reader.Format()
+	defer func() { _ = reader.Close() }()
+
+	writePath := opts.Output
+	if opts.PartialPath != "" {
+		writePath = opts.PartialPath
+	}
 
 	var writer pcapio.Writer
 	if !opts.DryRun {
-		writer, err = pcapio.OpenWriter(opts.Output, reader.Format(), reader.LinkType())
+		writer, err = pcapio.OpenWriter(writePath, reader.Format(), reader.LinkType())
 		if err != nil {
-			return reader.Format(), err
+			return format, err
 		}
-		defer writer.Close()
 	}
 
 	threads := opts.Engine.Threads
 	if threads <= 0 {
 		threads = runtime.NumCPU()
 	}
-	_ = threads // parallel workers land in a follow-up; scaffold is single-threaded ordered.
+	_ = threads
 
 	eng := &transform.Engine{
 		Mode:     opts.Mode,
@@ -72,21 +93,35 @@ func Run(opts Options, collector *metrics.Collector) (pcapio.Format, error) {
 		eng.Hasher = &crypto.HMACHasher{Salt: opts.Salt.Bytes}
 	}
 
-	ctx := dissect.NewContext(opts.Profile)
+	dctx := dissect.NewContext(opts.Profile)
 	action := transform.Action(opts.Mode)
 
-	var (
-		total, transformed, skipped uint64
-	)
+	var total, transformed, skipped uint64
+	var written uint64
+
+	defer func() {
+		if err != nil && opts.PartialPath != "" {
+			// Caller decides keep/delete; ensure writer handle is closed.
+			if writer != nil {
+				_ = writer.Close()
+			}
+		}
+	}()
 
 	for {
-		pkt, err := reader.Next()
-		if errors.Is(err, io.EOF) {
+		if ctx.Err() != nil {
+			err = ErrInterrupted
+			return format, err
+		}
+
+		pkt, readErr := reader.Next()
+		if errors.Is(readErr, io.EOF) {
 			break
 		}
-		if err != nil {
+		if readErr != nil {
 			if opts.Strict {
-				return reader.Format(), fmt.Errorf("read packet: %w", err)
+				err = fmt.Errorf("read packet: %w", readErr)
+				return format, err
 			}
 			skipped++
 			collector.Warn("read_errors", 1)
@@ -94,12 +129,13 @@ func Run(opts Options, collector *metrics.Collector) (pcapio.Format, error) {
 		}
 		total++
 
-		res := ctx.Analyze(pkt.Seq, pkt.Data, pkt.LinkType)
+		res := dctx.Analyze(pkt.Seq, pkt.Data, pkt.LinkType)
 		if len(res.Fields) > 0 {
-			tres, err := eng.Apply(pkt.Data, res.Fields, action)
-			if err != nil {
+			tres, applyErr := eng.Apply(pkt.Data, res.Fields, action)
+			if applyErr != nil {
 				if opts.Strict {
-					return reader.Format(), err
+					err = applyErr
+					return format, err
 				}
 				skipped++
 				collector.Warn("transform_errors", 1)
@@ -132,20 +168,44 @@ func Run(opts Options, collector *metrics.Collector) (pcapio.Format, error) {
 		}
 
 		if !opts.DryRun && writer != nil {
-			if err := writer.Write(pkt); err != nil {
-				return reader.Format(), fmt.Errorf("write packet: %w", err)
+			if werr := writer.Write(pkt); werr != nil {
+				err = fmt.Errorf("write packet: %w", werr)
+				return format, err
 			}
+		}
+
+		if opts.AfterPacket != nil {
+			opts.AfterPacket(pkt.Seq)
+		}
+	}
+
+	if ctx.Err() != nil {
+		err = ErrInterrupted
+		return format, err
+	}
+
+	if writer != nil {
+		written = writer.BytesWritten()
+		if cerr := writer.Close(); cerr != nil {
+			err = cerr
+			return format, err
+		}
+		writer = nil
+	}
+
+	// Close input before rename so --in-place can replace the path.
+	_ = reader.Close()
+
+	if opts.PartialPath != "" && opts.Output != "" && opts.Output != "-" && !opts.DryRun {
+		if rerr := os.Rename(opts.PartialPath, opts.Output); rerr != nil {
+			err = fmt.Errorf("finalize output: %w", rerr)
+			return format, err
 		}
 	}
 
 	collector.SetPackets(total, transformed, skipped)
-	collector.SetBytes(reader.BytesRead(), func() uint64 {
-		if writer != nil {
-			return writer.BytesWritten()
-		}
-		return 0
-	}())
-	return reader.Format(), nil
+	collector.SetBytes(reader.BytesRead(), written)
+	return format, nil
 }
 
 func recomputeChecksums(data []byte, f layers.Frame) {
@@ -163,8 +223,6 @@ func recomputeChecksums(data []byte, f layers.Frame) {
 }
 
 func stripRTPPayload(pkt *pcapio.Packet) int {
-	// Scaffold: detect RTP heuristically on UDP payload (V=2) and truncate after 12-byte header.
-	// Full SDP-driven port map comes later.
 	_ = pkt
 	return 0
 }

@@ -1,10 +1,15 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 
 	"github.com/deeproot/cpni-strip/internal/config"
 	"github.com/deeproot/cpni-strip/internal/crypto"
@@ -44,6 +49,8 @@ type Options struct {
 	JSON               bool
 	Quiet              bool
 	ShowVersion        bool
+	InPlace            bool
+	KeepPartial        bool
 }
 
 // ParseFlags builds Options from argv.
@@ -75,6 +82,8 @@ func ParseFlags(args []string, stdout, stderr io.Writer) (Options, error) {
 	fs.BoolVarP(&opts.JSON, "json", "j", false, "Emit metrics as single-line JSON on stderr")
 	fs.BoolVarP(&opts.Quiet, "quiet", "q", false, "Suppress non-error stderr")
 	fs.BoolVarP(&opts.ShowVersion, "version", "V", false, "Print version and CPU feature flags")
+	fs.BoolVar(&opts.InPlace, "in-place", false, "Allow output path to overwrite the input file (atomic temp + rename)")
+	fs.BoolVar(&opts.KeepPartial, "keep-partial", false, "Keep *.partial output on interrupt or failure")
 
 	fs.Usage = func() {
 		fmt.Fprintf(stderr, "Usage: cpni-strip [FLAGS] [OPTIONS] --input <INPUT> --output <OUTPUT>\n\n")
@@ -87,8 +96,15 @@ func ParseFlags(args []string, stdout, stderr io.Writer) (Options, error) {
 	return opts, nil
 }
 
-// Execute runs the tool and returns a process exit code.
+// Execute runs with a background context and OS signal cancellation.
 func Execute(args []string, ver VersionInfo, stdout, stderr io.Writer) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return ExecuteContext(ctx, args, ver, stdout, stderr)
+}
+
+// ExecuteContext runs the tool under ctx and returns a process exit code.
+func ExecuteContext(ctx context.Context, args []string, ver VersionInfo, stdout, stderr io.Writer) int {
 	opts, err := ParseFlags(args, stdout, stderr)
 	if err == pflag.ErrHelp {
 		return exitcode.Success
@@ -113,6 +129,18 @@ func Execute(args []string, ver VersionInfo, stdout, stderr io.Writer) int {
 	if opts.Input == "" || (!opts.DryRun && opts.Output == "") {
 		fmt.Fprintf(stderr, "error: --input and --output are required (or --dry-run with --input)\n")
 		return exitcode.RuntimeError
+	}
+
+	same, err := samePath(opts.Input, opts.Output)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return exitcode.RuntimeError
+	}
+	if same && !opts.DryRun {
+		if !opts.InPlace {
+			fmt.Fprintf(stderr, "error: output path matches input; pass --in-place to overwrite atomically\n")
+			return exitcode.RuntimeError
+		}
 	}
 
 	engine := config.DefaultEngine()
@@ -186,8 +214,14 @@ func Execute(args []string, ver VersionInfo, stdout, stderr io.Writer) int {
 		pan = crypto.NewCryptoPAn(key, nil)
 	}
 
+	partial := ""
+	if !opts.DryRun && opts.Output != "" && opts.Output != "-" {
+		partial = opts.Output + ".partial"
+		_ = os.Remove(partial)
+	}
+
 	collector := metrics.NewCollector()
-	format, err := pipeline.Run(pipeline.Options{
+	pipeOpts := pipeline.Options{
 		Input:           opts.Input,
 		Output:          opts.Output,
 		Mode:            mode,
@@ -202,8 +236,13 @@ func Execute(args []string, ver VersionInfo, stdout, stderr io.Writer) int {
 		DryRun:          opts.DryRun,
 		Salt:            salt,
 		CryptoPAn:       pan,
-	}, collector)
+		Context:         ctx,
+		PartialPath:     partial,
+	}
+
+	format, err := pipeline.Run(pipeOpts, collector)
 	if err != nil {
+		cleanupPartial(partial, opts.KeepPartial)
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return classifyErr(err)
 	}
@@ -251,14 +290,51 @@ func Execute(args []string, ver VersionInfo, stdout, stderr io.Writer) int {
 	return exitcode.Success
 }
 
+func cleanupPartial(partial string, keep bool) {
+	if partial == "" || keep {
+		return
+	}
+	_ = os.Remove(partial)
+}
+
+func samePath(a, b string) (bool, error) {
+	if a == "" || b == "" || a == "-" || b == "-" {
+		return false, nil
+	}
+	absA, err := filepath.Abs(a)
+	if err != nil {
+		return false, err
+	}
+	absB, err := filepath.Abs(b)
+	if err != nil {
+		return false, err
+	}
+	if absA == absB {
+		return true, nil
+	}
+	fa, errA := os.Stat(absA)
+	fb, errB := os.Stat(absB)
+	if errA != nil || errB != nil {
+		return false, nil
+	}
+	return os.SameFile(fa, fb), nil
+}
+
 func classifyErr(err error) int {
+	if errorsIsInterrupted(err) {
+		return exitcode.Interrupted
+	}
 	msg := err.Error()
 	switch {
 	case strings.Contains(msg, "magic"), strings.Contains(msg, "malformed"), strings.Contains(msg, "unrecognized capture"):
 		return exitcode.MalformedCapture
-	case strings.Contains(msg, "config"), strings.Contains(msg, "profile"), strings.Contains(msg, "schema"):
+	case strings.Contains(msg, "config"), strings.Contains(msg, "profile"), strings.Contains(msg, "schema"), strings.Contains(msg, "unsupported config version"):
 		return exitcode.ConfigError
 	default:
 		return exitcode.RuntimeError
 	}
+}
+
+func errorsIsInterrupted(err error) bool {
+	return err != nil && (err == pipeline.ErrInterrupted || strings.Contains(err.Error(), "interrupted"))
 }

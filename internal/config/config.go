@@ -44,9 +44,9 @@ type MACAnonymization struct {
 }
 
 type Profile struct {
-	Name          string              `yaml:"name"`
-	NormalizeE164 bool                `yaml:"normalize_e164"`
-	Protocols     ProtocolProfiles    `yaml:"protocols"`
+	Name          string           `yaml:"name"`
+	NormalizeE164 bool             `yaml:"normalize_e164"`
+	Protocols     ProtocolProfiles `yaml:"protocols"`
 }
 
 type ProtocolProfiles struct {
@@ -88,14 +88,14 @@ type ISUPProfile struct {
 }
 
 type DiameterProfile struct {
-	Action             string   `yaml:"action"`
-	MaskChar           string   `yaml:"mask_char"`
-	AllowLengthChange  bool     `yaml:"allow_length_change"`
-	PreserveNAIRealm   bool     `yaml:"preserve_nai_realm"`
-	SanitizeLocation   bool     `yaml:"sanitize_location"`
-	SanitizeTopology   bool     `yaml:"sanitize_topology"`
-	StripAuthVectors   bool     `yaml:"strip_auth_vectors"`
-	AVPs               []string `yaml:"avps"`
+	Action            string   `yaml:"action"`
+	MaskChar          string   `yaml:"mask_char"`
+	AllowLengthChange bool     `yaml:"allow_length_change"`
+	PreserveNAIRealm  bool     `yaml:"preserve_nai_realm"`
+	SanitizeLocation  bool     `yaml:"sanitize_location"`
+	SanitizeTopology  bool     `yaml:"sanitize_topology"`
+	StripAuthVectors  bool     `yaml:"strip_auth_vectors"`
+	AVPs              []string `yaml:"avps"`
 }
 
 type RADIUSProfile struct {

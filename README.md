@@ -7,7 +7,7 @@ Implementation roadmap: [`ROADMAP.md`](./ROADMAP.md) (includes a test-driven dev
 
 ## Status
 
-Scaffold / early implementation (Roadmap Phase 0 inbound). Pipeline packages, CLI flags, and config schema are wired; SIP and Diameter dissectors support initial in-place mask with fixtures still to land.
+Phase 0 complete. Pipeline packages, CLI flags, config schema, PCAP/PCAPNG I/O, `--in-place`, signal handling, and CI are in place. Next: Phase 1 SIP CPNI (see [`ROADMAP.md`](./ROADMAP.md)).
 
 ## Build
 
