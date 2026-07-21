@@ -14,9 +14,10 @@ type SanitizeOptions struct {
 	Action            transform.Action
 	MaskChar          byte
 	Hasher            transform.Hasher
-	AllowLengthChange bool // UDP: strip SDP lines; TCP: false (in-place)
+	AllowLengthChange bool // UDP: strip URI to anonymous + SDP line drops
 	PreserveCallID    bool
 	ScanBodies        bool
+	NormalizeE164     bool
 }
 
 // SanitizeStats counts mutations applied to one message.
@@ -27,6 +28,7 @@ type SanitizeStats struct {
 	SDPLinesTouched   int
 	HeadersTouched    int
 	ContentLenRewrote bool
+	Events            []transform.FieldEvent
 }
 
 // SanitizeMessage sanitizes a complete SIP message and returns the result.
@@ -47,9 +49,13 @@ func SanitizeMessage(msg []byte, opts SanitizeOptions) ([]byte, SanitizeStats, e
 	prof := opts.Profile
 	preserveCallID := true
 	scanBodies := true
+	normalize := opts.NormalizeE164
 	if prof != nil {
 		preserveCallID = prof.PreserveCallID
 		scanBodies = prof.ScanBodies || opts.ScanBodies
+		if action == transform.ActionMask && prof.Action != "" {
+			action = transform.Action(prof.Action)
+		}
 	} else if opts.ScanBodies {
 		scanBodies = true
 	}
@@ -69,23 +75,38 @@ func SanitizeMessage(msg []byte, opts SanitizeOptions) ([]byte, SanitizeStats, e
 		MaskChar:       mc,
 		Hasher:         opts.Hasher,
 		PreserveDomain: true,
+		NormalizeE164:  normalize,
 	}
 	if prof != nil {
 		eng.PreserveDomain = prof.PreserveDomain
 	}
-	res, err := eng.Apply(out, fields, action)
-	if err != nil {
-		return nil, stats, err
-	}
-	stats.HeadersTouched = res.Fields
-	for k, n := range res.Kinds {
-		switch {
-		case strings.Contains(k, "display"):
-			stats.DisplayMasked += n
-		case strings.Contains(k, "authorization"):
-			stats.AuthUserMasked += n
-		case strings.Contains(k, "userinfo"):
-			stats.URIsObfuscated += n
+
+	// Length-changing strip: rewrite userinfo to exact "anonymous".
+	if action == transform.ActionStrip && opts.AllowLengthChange {
+		var n int
+		out, n, stats.Events = stripUserinfosExact(out, fields)
+		stats.URIsObfuscated = n
+		stats.HeadersTouched = n
+		headerEnd = bytes.Index(out, []byte("\r\n\r\n"))
+		if headerEnd < 0 {
+			return out, stats, nil
+		}
+	} else {
+		res, err := eng.Apply(out, fields, action)
+		if err != nil {
+			return nil, stats, err
+		}
+		stats.HeadersTouched = res.Fields
+		stats.Events = append(stats.Events, res.Events...)
+		for k, n := range res.Kinds {
+			switch {
+			case strings.Contains(k, "display"):
+				stats.DisplayMasked += n
+			case strings.Contains(k, "authorization"):
+				stats.AuthUserMasked += n
+			case strings.Contains(k, "userinfo"):
+				stats.URIsObfuscated += n
+			}
 		}
 	}
 
@@ -94,7 +115,8 @@ func SanitizeMessage(msg []byte, opts SanitizeOptions) ([]byte, SanitizeStats, e
 		ct := contentType(out[:headerEnd])
 		body := out[bodyStart:]
 		if isSDP(ct, body) {
-			newBody, n := SanitizeSDP(append([]byte(nil), body...), opts.AllowLengthChange, mc)
+			allowSDPStrip := opts.AllowLengthChange || action == transform.ActionStrip
+			newBody, n := SanitizeSDP(append([]byte(nil), body...), allowSDPStrip && opts.AllowLengthChange, mc)
 			stats.SDPLinesTouched = n
 			if opts.AllowLengthChange && len(newBody) != len(body) {
 				var rebuilt bytes.Buffer
@@ -112,15 +134,66 @@ func SanitizeMessage(msg []byte, opts SanitizeOptions) ([]byte, SanitizeStats, e
 			if len(newBody) < len(body) {
 				out = out[:bodyStart+len(newBody)]
 			}
-		} else {
+		} else if action != transform.ActionStrip || !opts.AllowLengthChange {
 			spans := FindURIUserinfos(body, "sip.body")
 			bodyFields := SpansToFields(bodyStart, spans)
 			bres, _ := eng.Apply(out, bodyFields, action)
 			stats.URIsObfuscated += bres.Fields
+			stats.Events = append(stats.Events, bres.Events...)
+		}
+	}
+
+	// If strip changed header lengths, rewrite Content-Length to match body.
+	if action == transform.ActionStrip && opts.AllowLengthChange {
+		he := bytes.Index(out, []byte("\r\n\r\n"))
+		if he >= 0 {
+			bodyLen := len(out) - (he + 4)
+			updated, err := SetContentLength(out, bodyLen)
+			if err == nil && !bytes.Equal(updated, out) {
+				stats.ContentLenRewrote = true
+				out = updated
+			}
 		}
 	}
 
 	return out, stats, nil
+}
+
+// stripUserinfosExact replaces URI userinfo / digest username / display-name
+// spans with length-changing "anonymous" (or empty for display names), preserving hosts.
+func stripUserinfosExact(buf []byte, fields []transform.FieldRef) ([]byte, int, []transform.FieldEvent) {
+	anon := []byte("anonymous")
+	var events []transform.FieldEvent
+	work := append([]transform.FieldRef(nil), fields...)
+	transform.SortFieldsDescending(work)
+	n := 0
+	out := buf
+	for _, f := range work {
+		if f.Offset < 0 || f.Len < 0 || f.Offset+f.Len > len(out) {
+			continue
+		}
+		var repl []byte
+		switch {
+		case strings.Contains(f.Kind, "userinfo"), strings.Contains(f.Kind, "authorization"):
+			repl = anon
+		case strings.Contains(f.Kind, "display"):
+			repl = nil // empty display-name
+		default:
+			continue
+		}
+		before := out[f.Offset : f.Offset+f.Len]
+		if bytes.Equal(before, repl) {
+			continue
+		}
+		out = transform.ReplaceField(out, f.Offset, f.Len, repl)
+		n++
+		events = append(events, transform.FieldEvent{
+			PacketID:    f.PacketID,
+			Kind:        f.Kind,
+			Fingerprint: transform.PostImageFingerprint(repl),
+		})
+	}
+	return out, n, events
 }
 
 // unfoldHeaderSection replaces CRLF+WSP folds with a single WSP in the header block.
@@ -202,6 +275,5 @@ func isSDP(ct string, body []byte) bool {
 	if strings.Contains(ct, "application/sdp") {
 		return true
 	}
-	// Heuristic: starts with v=0
 	return bytes.HasPrefix(bytes.TrimLeft(body, "\r\n"), []byte("v=0"))
 }

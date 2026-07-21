@@ -56,6 +56,8 @@ type Options struct {
 	Compress        string
 	Snaplen         int
 	ScanComments    bool
+	Verbose         bool
+	VerboseWriter   io.Writer // receives safe verbose lines (never pre-image/salt)
 }
 
 // Run executes the reader → dissect → transform → checksum → writer pipeline.
@@ -202,6 +204,7 @@ func Run(opts Options, collector *metrics.Collector) (format pcapio.Format, err 
 						AllowLengthChange: true,
 						PreserveCallID:    sipProf == nil || sipProf.PreserveCallID,
 						ScanBodies:        sipProf == nil || sipProf.ScanBodies,
+						NormalizeE164:     eng.NormalizeE164,
 					})
 					if serr != nil {
 						if opts.Strict {
@@ -219,6 +222,7 @@ func Run(opts Options, collector *metrics.Collector) (format pcapio.Format, err 
 						} else {
 							touched = true
 							recordSIPStats(collector, stats)
+							logVerboseEvents(opts, pkt.Seq, stats.Events)
 							frame, _ = layers.Parse(pkt.Data, pkt.LinkType)
 						}
 					}
@@ -363,12 +367,14 @@ func Run(opts Options, collector *metrics.Collector) (format pcapio.Format, err 
 							AllowLengthChange: false,
 							PreserveCallID:    sipProf == nil || sipProf.PreserveCallID,
 							ScanBodies:        true,
+							NormalizeE164:     eng.NormalizeE164,
 						})
 						if serr == nil && len(nmsg) == len(payload) {
 							copy(payload, nmsg)
 							if stats.URIsObfuscated+stats.DisplayMasked+stats.AuthUserMasked+stats.SDPLinesTouched > 0 {
 								touched = true
 								recordSIPStats(collector, stats)
+								logVerboseEvents(opts, pkt.Seq, stats.Events)
 								recomputeChecksums(pkt.Data, frame)
 							}
 						}
@@ -528,6 +534,20 @@ func recordSIPStats(c *metrics.Collector, stats sip.SanitizeStats) {
 	c.Add("sip_bodies_scanned", uint64(stats.SDPLinesTouched))
 	if stats.ContentLenRewrote {
 		c.Add("sip_content_length_rewrote", 1)
+	}
+}
+
+func logVerboseEvents(opts Options, seq uint64, events []transform.FieldEvent) {
+	if !opts.Verbose || opts.VerboseWriter == nil || len(events) == 0 {
+		return
+	}
+	for _, ev := range events {
+		pid := ev.PacketID
+		if pid == 0 {
+			pid = seq
+		}
+		fmt.Fprintf(opts.VerboseWriter, "verbose: packet=%d kind=%s fingerprint=%s\n",
+			pid, ev.Kind, ev.Fingerprint)
 	}
 }
 

@@ -41,6 +41,15 @@ type Result struct {
 	Fields      int
 	BytesDelta  int // negative when truncated
 	Kinds       map[string]int
+	// Events records safe post-image fingerprints for verbose logging (no pre-image).
+	Events []FieldEvent
+}
+
+// FieldEvent is a verbose-safe audit record for one mutation.
+type FieldEvent struct {
+	PacketID    uint64
+	Kind        string
+	Fingerprint string // 8 hex chars of SHA-256(post-image)
 }
 
 // Engine applies strip/mask/hash to FieldRefs on a mutable packet buffer.
@@ -59,8 +68,8 @@ type Hasher interface {
 	Digest(preimage []byte, wantLen int, encoding Encoding) ([]byte, error)
 }
 
-// Apply mutates buf in place for each field. Fields must be ordered by descending
-// offset when length-changing strip is used, so later offsets stay valid.
+// Apply mutates buf in place for each field. Length-preserving only.
+// For length-changing SIP strip, use protocol helpers with ReplaceField.
 func (e *Engine) Apply(buf []byte, fields []FieldRef, action Action) (Result, error) {
 	res := Result{Kinds: map[string]int{}}
 	if action == "" {
@@ -76,6 +85,7 @@ func (e *Engine) Apply(buf []byte, fields []FieldRef, action Action) (Result, er
 			continue
 		}
 		slice := buf[f.Offset : f.Offset+f.Len]
+		before := append([]byte(nil), slice...)
 		switch action {
 		case ActionMask:
 			maskInPlace(slice, f.Encoding, mc)
@@ -84,19 +94,29 @@ func (e *Engine) Apply(buf []byte, fields []FieldRef, action Action) (Result, er
 				maskInPlace(slice, f.Encoding, mc)
 				break
 			}
-			dig, err := e.Hasher.Digest(append([]byte(nil), slice...), f.Len, f.Encoding)
+			pre := append([]byte(nil), slice...)
+			if e.NormalizeE164 {
+				pre = NormalizeE164(pre)
+			}
+			dig, err := e.Hasher.Digest(pre, f.Len, f.Encoding)
 			if err != nil {
 				return res, err
 			}
 			copy(slice, dig)
 		case ActionStrip:
-			// Length-preserving strip for scaffold: overwrite with anonymous filler.
-			// Real SIP/Diameter strip with memmove lands in protocol helpers.
 			fillAnonymous(slice, f.Encoding, mc)
+		}
+		if BytesEqual(before, slice) {
+			continue
 		}
 		res.Transformed = true
 		res.Fields++
 		res.Kinds[f.Kind]++
+		res.Events = append(res.Events, FieldEvent{
+			PacketID:    f.PacketID,
+			Kind:        f.Kind,
+			Fingerprint: PostImageFingerprint(slice),
+		})
 	}
 	return res, nil
 }
@@ -105,7 +125,6 @@ func maskInPlace(b []byte, enc Encoding, mc byte) {
 	switch enc {
 	case EncodingBCD, EncodingTBCD:
 		for i := range b {
-			// Keep filler nibbles 0xF where present; otherwise set both nibbles to 0xF.
 			hi := b[i] >> 4
 			lo := b[i] & 0x0F
 			if hi != 0x0F {
@@ -119,7 +138,7 @@ func maskInPlace(b []byte, enc Encoding, mc byte) {
 	default:
 		for i := range b {
 			if b[i] == '@' || b[i] == ';' || b[i] == '>' || b[i] == '<' {
-				continue // preserve URI structural markers when masking raw slices
+				continue
 			}
 			if isIdentityOctet(b[i]) {
 				b[i] = mc

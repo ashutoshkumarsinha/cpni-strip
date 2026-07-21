@@ -7,7 +7,7 @@ Implementation roadmap: [`ROADMAP.md`](./ROADMAP.md) (includes a test-driven dev
 
 ## Status
 
-Phase 0–5 complete. SIP, Diameter, RADIUS, GTP-C, and ISUP CPNI sanitization are in place along with capture I/O and media/CryptoPAn. Next: Phase 6 modes / determinism (see [`ROADMAP.md`](./ROADMAP.md)).
+Phase 0–6 complete. Protocol sanitizers, strip/hash with E.164 normalize, verbose-safe logging, and determinism/idempotency checks are in place. Next: Phase 7 parallel pipeline (see [`ROADMAP.md`](./ROADMAP.md)).
 
 ## Build
 

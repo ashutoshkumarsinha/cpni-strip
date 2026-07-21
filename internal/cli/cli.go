@@ -216,6 +216,20 @@ func ExecuteContext(ctx context.Context, args []string, ver VersionInfo, stdout,
 		}
 	}
 
+	if opts.SaltFile != "" {
+		insecure, ierr := crypto.SaltFileInsecure(opts.SaltFile)
+		if ierr == nil && insecure {
+			msg := "warning: salt file permissions are group/world accessible; recommend chmod 600\n"
+			if opts.Strict {
+				fmt.Fprintf(stderr, "error: salt file insecure permissions (refuse under --strict)\n")
+				return exitcode.ConfigError
+			}
+			if !opts.Quiet {
+				fmt.Fprintf(stderr, "%s", msg)
+			}
+		}
+	}
+
 	var pan *crypto.CryptoPAn
 	if opts.AnonIPs {
 		key := []byte("cpni-strip-default-cryptopan-key!!")
@@ -232,6 +246,10 @@ func ExecuteContext(ctx context.Context, args []string, ver VersionInfo, stdout,
 	}
 
 	collector := metrics.NewCollector()
+	var verboseWriter io.Writer
+	if opts.Verbose {
+		verboseWriter = stderr
+	}
 	format, err := pipeline.Run(pipeline.Options{
 		Input:           opts.Input,
 		Output:          opts.Output,
@@ -252,6 +270,8 @@ func ExecuteContext(ctx context.Context, args []string, ver VersionInfo, stdout,
 		Compress:        opts.Compress,
 		Snaplen:         opts.Snaplen,
 		ScanComments:    opts.ScanComments,
+		Verbose:         opts.Verbose,
+		VerboseWriter:   verboseWriter,
 	}, collector)
 	if err != nil {
 		cleanupPartial(partial, opts.KeepPartial)

@@ -2,7 +2,7 @@
 
 Phased plan to take the current Go scaffold to the production behavior defined in [`cpni-strip.md`](./cpni-strip.md). Each phase ends with mergeable, testable increments — prefer shipping vertical slices over unfinished breadth.
 
-**Current state:** Phase 0–5 complete. SIP/Diameter/RADIUS/GTP/ISUP CPNI sanitization, capture I/O, media/CryptoPAn. Next: Phase 6 modes / determinism.
+**Current state:** Phase 0–6 complete. Full CPNI protocol set + strip/hash polish, E.164 normalize, verbose-safe logs, determinism/idempotency. Next: Phase 7 parallel pipeline.
 
 ---
 
@@ -158,11 +158,11 @@ Write these tests **before** the corresponding implementation. Status: ☐ red /
 
 | ID | Test | Asserts |
 |---|---|---|
-| T6.1 | Strip SIP From → `sip:anonymous@…` when domain preserved | unit |
-| T6.2 | `normalize_e164`: `+12025550199` and `12025550199` → same HMAC | unit |
-| T6.3 | Verbose log contains no pre-image digits / salt bytes | system |
-| T6.4 | Twin runs `-t 1` identical SHA-256 of output PCAP | integration |
-| T6.5 | Re-sanitize output → sanitization counters all zero (idempotent) | integration |
+| T6.1 | Strip SIP From → `sip:anonymous@…` when domain preserved | unit ☑ |
+| T6.2 | `normalize_e164`: `+12025550199` and `12025550199` → same HMAC | unit ☑ |
+| T6.3 | Verbose log contains no pre-image digits / salt bytes | system ☑ |
+| T6.4 | Twin runs `-t 1` identical SHA-256 of output PCAP | integration ☑ |
+| T6.5 | Re-sanitize output → sanitization counters all zero (idempotent) | integration ☑ |
 
 #### Phase 7 — Parallelism
 
@@ -348,16 +348,17 @@ Suggested coverage floors (raise over time):
 
 ---
 
-## Phase 6 — Transform modes & crypto polish (2–3 days)
+## Phase 6 — Transform modes & crypto polish (2–3 days) ✅
 
 **Goal:** Spec §3 production hashing.  
-**TDD entry:** T6.2 + T6.4 red before strip/normalize work completes.
+**TDD entry:** T6.2 + T6.4 red before strip/normalize work completes.  
+**Status:** Complete — T6.1–T6.5 green.
 
-1. Length-changing **strip** for SIP (anonymous URI) and Diameter (when allowed).
+1. Length-changing **strip** for SIP (`sip:anonymous@domain`) when `AllowLengthChange`.
 2. E.164 normalization before hash (`normalize_e164`).
 3. Salt file permissions warning / `--strict` fail; fingerprint-only logging.
-4. Verbose mode: field kind + packet seq + post-image fingerprint prefix — never pre-image.
-5. Determinism test: same input+salt+config → bitwise-identical output (single-thread).
+4. Verbose mode: field kind + packet seq + post-image fingerprint — never pre-image.
+5. Determinism + idempotent re-sanitize (mask mode).
 
 **Acceptance:** T6.1–T6.5 green.
 
@@ -446,8 +447,8 @@ Phase 0 ──► Phase 1 (SIP) ──► Phase 2 (Diameter)
 
 ## Near-term recommendation (next 2 weeks)
 
-1. ~~Phases 0–5~~ **done**.  
-2. Phase 6: strip/hash polish + determinism (T6.1+).  
-3. Defer worker pool until **T6.4** exists.
+1. ~~Phases 0–6~~ **done**.  
+2. Phase 7: parallel pipeline (requires **T6.4** ✅).  
+3. Then Phase 8–9 ops / fuzz / release.
 
 Track progress by flipping test IDs ☐ → ☑ in the [red-test backlog](#red-test-backlog-by-phase) (or mirroring IDs as GitHub issues).

@@ -34,6 +34,15 @@ func LoadSalt(path string) (*Salt, error) {
 	return &Salt{Bytes: raw, Fingerprint: fingerprint(raw)}, nil
 }
 
+// SaltFileInsecure reports whether path is group/world-readable or writable.
+func SaltFileInsecure(path string) (bool, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return false, err
+	}
+	return info.Mode().Perm()&0o077 != 0, nil
+}
+
 // EphemeralSalt generates a CSPRNG salt for a single run.
 func EphemeralSalt() (*Salt, error) {
 	b := make([]byte, 32)
